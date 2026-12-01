@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
+import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Heart, Play, Pause, RotateCcw, RotateCw,
@@ -18,15 +19,16 @@ import Toast from '@/components/Toast';
 import { isKinescopeUrl, getKinescopeDirectUrl } from '@/lib/videoQuality';
 import { calculateWorkoutGains, CharacteristicType } from '@/lib/characteristics';
 import { openSubscriptionModal } from '@/lib/subscription-modal';
-// Кнопки «Скачать» и «Камера» (PoseTracker) убраны 2026-07-31 — функционал пока
-// не используется. isVideoDownloaded/getOfflineVideo остаются: уже скачанные
-// видео продолжают играть офлайн.
+// Уже скачанные видео продолжают играть офлайн.
 import { isVideoDownloaded, getOfflineVideo } from '@/lib/offlineVideos';
 import { useWorkoutRepeat } from '@/hooks/useWorkoutRepeat';
 import { evaluatePlaybackSeek, getPlaybackPermissions, rewindPlaybackTarget, type PlaybackMode, type PlaybackSeekDecision, type PlaybackSeekIntent } from '@/lib/training/playback-policy';
 import type { PlaybackRepeatSegment } from '@/lib/training/repeat-settings';
 import { readWorkoutCheckpoint } from '@/lib/training/workout-checkpoint';
 import { workoutPath } from '@/lib/training/workout-navigation';
+import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-assessment';
+
+const VideoAssessment = dynamic(() => import('@/components/video/VideoAssessment'), { ssr: false });
 
 const NO_REPEAT_SEGMENTS: PlaybackRepeatSegment[] = [];
 const END_EPSILON_SEC = 0.5;
@@ -81,6 +83,7 @@ interface VideoData {
   loadType?: string | null;
   muscleGroup?: string | null;
   repeatSegments?: PlaybackRepeatSegment[];
+  assessment?: AssessmentMetadata | null;
 }
 
 // O-3: сохранение тайм-кода просмотра в localStorage, чтобы при обновлении/
@@ -202,6 +205,12 @@ export default function VideoPage({ params }: VideoPageProps) {
   const repeatEnabled = fromWorkout || watchMode === 'training';
   const hasWorkoutRepeats = repeatEnabled && repeatSegments.some(segment => segment.repeat?.enabled);
   const playbackKey = `${videoId}:${fromWorkout ? sessionId ?? 'workout' : 'standalone'}`;
+  const [assessmentOverlay, setAssessmentOverlay] = useState<HTMLDivElement | null>(null);
+  const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
+  const cameraActive = cameraPlaybackKey === playbackKey;
+  const handleCameraChange = useCallback((active: boolean) => {
+    setCameraPlaybackKey(active ? playbackKey : null);
+  }, [playbackKey]);
 
   // Скачано ли видео в офлайн (питает офлайн-баннер и выбор источника
   // воспроизведения; сама кнопка «Скачать» убрана — см. комментарий ниже).
@@ -1115,8 +1124,8 @@ export default function VideoPage({ params }: VideoPageProps) {
       // Для iOS Safari - используем webkitEnterFullscreen на самом video элементе
       const video = videoRef.current;
       // Video-only fullscreen cannot display the repeat buttons. Prefer the
-      // container/landscape fallback whenever this workout has repeat rules.
-      if (video && !hasWorkoutRepeats && (video as any).webkitEnterFullscreen) {
+      // container/landscape fallback for repeat rules or the camera preview.
+      if (video && !hasWorkoutRepeats && !cameraActive && (video as any).webkitEnterFullscreen) {
         try {
           (video as any).webkitEnterFullscreen();
           return;
@@ -1284,8 +1293,9 @@ export default function VideoPage({ params }: VideoPageProps) {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!videoRef.current) return;
 
-      // Не перехватываем клавиши, когда пользователь печатает в поле ввода.
+      // Сохраняем нативное управление полями и активацию кнопок пробелом.
       if (
+        (e.key === ' ' && e.target instanceof HTMLButtonElement) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         (e.target instanceof HTMLElement && e.target.isContentEditable)
@@ -1534,7 +1544,9 @@ export default function VideoPage({ params }: VideoPageProps) {
       )}
 
       {/* Video Player */}
-      <div className={isLandscape ? 'fixed inset-0 z-50' : 'relative'}>
+      <div className={isLandscape
+        ? `fixed inset-x-0 top-0 z-50 ${assessmentOverlay && videoData?.assessment ? 'bottom-14' : 'bottom-0'}`
+        : 'relative'}>
         <div
           className={`${isLandscape ? 'w-full h-full bg-black flex items-center justify-center' : 'bg-black'}`}
         >
@@ -1751,6 +1763,7 @@ export default function VideoPage({ params }: VideoPageProps) {
                 onEnded={() => repeatPlayback.onEnded()}
                 onRateChange={() => repeatPlayback.onBuffering()}
               />
+              {videoData?.id === videoId && videoData.assessment && <div ref={setAssessmentOverlay} />}
               
               {/* Пилюля «поверни телефон» — ненавязчивая подсказка над нижней
                   панелью. Не блокирует контролы и тапы по видео. */}
@@ -2197,6 +2210,12 @@ export default function VideoPage({ params }: VideoPageProps) {
         </div>
       </div>
 
+  {assessmentOverlay && videoData?.id === videoId && videoData.assessment && (
+    <VideoAssessment key={playbackKey} videoId={videoId} assessment={videoData.assessment}
+      videoRef={videoRef} previewHost={assessmentOverlay} position={currentTime}
+      landscape={isLandscape} onCameraChange={handleCameraChange} />
+  )}
+
   {/* В тренировке полный ряд действий скрыт (мешает флоу), но лайкнуть занятие
       возможность нужна: лайк = избранное, а изнутри ИИ-тренировки его было не
       поставить вовсе (правка владельца «добавить занятия в избранное»). */}
@@ -2226,10 +2245,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     </div>
   )}
 
-  {/* Пилюли действий (скрываем в ландшафтном режиме на мобилках и в тренировке —
-      там ряд пуст). «Скачать» и «Камера» убраны по решению владельца 2026-07-31:
-      функционал пока не используется (логика скачивания/PoseTracker сохранена —
-      вернуть можно, восстановив кнопки). */}
+  {/* Действия свободного просмотра скрыты в ландшафтном режиме и внутри тренировки. */}
   {!fromWorkout && (
   <div className={`bg-[#101530] ${isLandscape ? 'hidden' : ''}`}>
         <div className="px-4 pt-4">

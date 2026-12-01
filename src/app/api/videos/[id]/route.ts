@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
-import { gatePaidContent } from '@/lib/coach/guards';
-import { getFreeLessonVideoId } from '@/lib/settings';
+import { gateVideoContent } from '@/lib/video-content-access';
+import { assessmentReferenceSelect, videoAssessment, videoAssessmentSelect } from '@/lib/pose/video-assessment';
 import { resolveVideoUrl, deleteS3ObjectsByUrls, isOwnStorageUrl, isS3Url } from '@/lib/s3';
 import { isRawUploadUrl, planUrlUpdate } from '@/lib/media/url-plan';
 import {
@@ -24,11 +24,8 @@ export async function GET(
     // Видео-занятия — платный контент (Трек A, п.6). В режиме paywall 'off' гейт
     // сквозной (поведение как раньше); при 'admins'/'on' — не отдаём videoUrl без подписки.
     // Исключение — «бесплатное занятие недели»: оно открыто всем.
-    const freeLessonId = await getFreeLessonVideoId();
-    if (id !== freeLessonId) {
-      const blocked = await gatePaidContent(request);
-      if (blocked) return blocked;
-    }
+    const blocked = await gateVideoContent(request, id);
+    if (blocked) return blocked;
 
     const video = await prisma.video.findUnique({
       where: { id },
@@ -44,7 +41,7 @@ export async function GET(
         difficulty: true,
         level: true,
         equipment: true,
-        tags: true,
+        ...videoAssessmentSelect,
         moduleType: true,
         loadType: true,
         muscleGroup: true,
@@ -55,9 +52,7 @@ export async function GET(
         trainingGoals: true,
         isSfp: true,
         sports: true,
-        // Repeat prompts share the existing content gate. Do not select the
-        // skeleton, storage URL or the rest of the private reference record.
-        poseReference: { select: { segments: true, durationSec: true } },
+        poseReference: { select: assessmentReferenceSelect },
         trainer: {
           select: {
             id: true,
@@ -91,7 +86,10 @@ export async function GET(
       avatar: c.trainer.avatar,
     }));
 
-    const { poseReference, ...publicVideo } = video;
+    const { poseReference, isPublished, videoTags, poseTrackingEnabled, ...publicVideo } = video;
+    const assessment = videoAssessment({
+      poseReference, poseTrackingEnabled, videoTags, isPublished, tags: publicVideo.tags,
+    });
 
     // Файлы из собственного S3 хранятся как s3://<key> — резолвим в presigned
     // GET (6 ч) только здесь, ПОСЛЕ paywall-гейта выше. Kinescope-URL — как есть.
@@ -100,6 +98,7 @@ export async function GET(
       coauthors,
       videoUrl: await resolveVideoUrl(video.videoUrl),
       repeatSegments: playbackRepeatSegments(poseReference),
+      assessment,
     });
   } catch (error: any) {
     console.error('Error fetching video:', error);
