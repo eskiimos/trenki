@@ -654,7 +654,7 @@ export default function PaywallAdminPage() {
               ).map(([kind, title, value, setValue]) => (
                 <label
                   key={kind}
-                  className="flex items-center gap-3 cursor-pointer"
+                  className="flex cursor-pointer items-center gap-3 has-disabled:cursor-wait has-disabled:opacity-65"
                   style={{
                     minHeight: 44,
                     padding: '8px 12px',
@@ -665,10 +665,15 @@ export default function PaywallAdminPage() {
                 >
                   <input
                     type="checkbox"
+                    aria-label={title}
                     checked={value}
-                    onChange={(e) => setValue(e.target.checked)}
+                    onChange={(e) => {
+                      setValue(e.target.checked);
+                      setRcMsg(null);
+                    }}
                     disabled={savingRc}
-                    style={{ width: 20, height: 20, accentColor: 'var(--color-brand)', cursor: 'pointer' }}
+                    className="size-5 shrink-0 cursor-inherit focus-visible:ring-2 focus-visible:ring-brand focus-visible:ring-offset-2 focus-visible:ring-offset-surface"
+                    style={{ appearance: 'auto', WebkitAppearance: 'checkbox', accentColor: 'var(--color-brand)', colorScheme: 'dark' }}
                   />
                   <span style={{ minWidth: 0 }}>
                     <span style={{ display: 'block', fontSize: 14, fontWeight: 700 }}>{title}</span>
@@ -677,6 +682,9 @@ export default function PaywallAdminPage() {
                         Эта касса сейчас принимает оплаты
                       </span>
                     )}
+                  </span>
+                  <span aria-hidden="true" className={`ml-auto shrink-0 text-xs font-semibold ${value ? 'text-brand' : 'text-muted'}`}>
+                    {value ? 'Включено' : 'Выключено'}
                   </span>
                 </label>
               ))}
