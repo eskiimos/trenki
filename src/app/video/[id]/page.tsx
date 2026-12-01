@@ -3,7 +3,6 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import Image from 'next/image';
-import dynamic from 'next/dynamic';
 import { useRouter, useSearchParams } from 'next/navigation';
 import {
   Heart, Play, Pause, RotateCcw, RotateCw,
@@ -28,7 +27,7 @@ import { readWorkoutCheckpoint } from '@/lib/training/workout-checkpoint';
 import { workoutPath } from '@/lib/training/workout-navigation';
 import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-assessment';
 
-const VideoAssessment = dynamic(() => import('@/components/video/VideoAssessment'), { ssr: false });
+import VideoAssessment from '@/components/video/VideoAssessment';
 
 const NO_REPEAT_SEGMENTS: PlaybackRepeatSegment[] = [];
 const END_EPSILON_SEC = 0.5;
@@ -205,7 +204,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   const repeatEnabled = fromWorkout || watchMode === 'training';
   const hasWorkoutRepeats = repeatEnabled && repeatSegments.some(segment => segment.repeat?.enabled);
   const playbackKey = `${videoId}:${fromWorkout ? sessionId ?? 'workout' : 'standalone'}`;
-  const [assessmentOverlay, setAssessmentOverlay] = useState<HTMLDivElement | null>(null);
+  const assessmentFrameRef = useRef<HTMLDivElement>(null);
   const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
   const cameraActive = cameraPlaybackKey === playbackKey;
   const handleCameraChange = useCallback((active: boolean) => {
@@ -1136,7 +1135,7 @@ export default function VideoPage({ params }: VideoPageProps) {
       }
 
       // Для остальных браузеров - используем родительский контейнер видео
-      const element = videoRef.current?.parentElement;
+      const element = videoData?.assessment ? assessmentFrameRef.current : videoRef.current?.parentElement;
       if (!element) return;
 
       if (element.requestFullscreen) {
@@ -1341,11 +1340,7 @@ export default function VideoPage({ params }: VideoPageProps) {
           break;
         case 'f':
           e.preventDefault();
-          if (document.fullscreenElement) {
-            document.exitFullscreen();
-          } else {
-            videoRef.current.parentElement?.requestFullscreen();
-          }
+          toggleFullscreen();
           break;
         case '0':
         case 'home':
@@ -1413,6 +1408,8 @@ export default function VideoPage({ params }: VideoPageProps) {
 
   // Контейнер с адаптацией для ландшафтного режима на мобильных
   const containerClass = `min-h-screen bg-[#101530] ${isLandscape ? 'overflow-hidden h-screen' : ''}`;
+  const assessment = videoData?.id === videoId ? videoData.assessment : null;
+  const fillPlayer = isLandscape || (isFullscreen && Boolean(assessment));
   // Нижний отступ = высота фиксированного тапбара (72px контента) + safe-area
   // (home-indicator) + запас. Фиксированный pb-20 (80px) не хватал на iPhone —
   // поле комментариев пряталось за баром (те же грабли были в /calendar).
@@ -1544,15 +1541,15 @@ export default function VideoPage({ params }: VideoPageProps) {
       )}
 
       {/* Video Player */}
-      <div className={isLandscape
-        ? `fixed inset-x-0 top-0 z-50 ${assessmentOverlay && videoData?.assessment ? 'bottom-14' : 'bottom-0'}`
-        : 'relative'}>
-        <div
-          className={`${isLandscape ? 'w-full h-full bg-black flex items-center justify-center' : 'bg-black'}`}
-        >
+      <div ref={assessmentFrameRef} className={isLandscape ? 'fixed inset-0 z-50 flex flex-col bg-black'
+        : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'}>
+        <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
+          fillPlayer={fillPlayer} onCameraChange={handleCameraChange}
+          assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
+        <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
           <div
             ref={playerContainerRef}
-            className={`${isLandscape ? 'w-full h-full' : 'aspect-video'} relative overflow-hidden`}
+            className={`${fillPlayer ? 'w-full h-full' : 'aspect-video'} relative overflow-hidden`}
             // ВАЖНО (Android): авто-показ контролов только для реальной мыши.
             // На тач-устройствах тап генерит синтетический mousemove → раньше
             // он показывал контролы, а tap-toggle через 250мс их прятал →
@@ -1593,7 +1590,7 @@ export default function VideoPage({ params }: VideoPageProps) {
               <video
                 key={playbackKey}
                 ref={workoutVideoRef}
-                className={`w-full h-full ${isLandscape ? 'object-contain' : 'object-cover'}`}
+                className={`w-full h-full ${fillPlayer ? 'object-contain' : 'object-cover'}`}
                 src={kinescopeDirectUrl || videoData?.videoUrl || '/video/trenka.mp4'}
                 poster={videoData?.thumbnail}
                 autoPlay={!fromWorkout || !sessionId}
@@ -1763,7 +1760,6 @@ export default function VideoPage({ params }: VideoPageProps) {
                 onEnded={() => repeatPlayback.onEnded()}
                 onRateChange={() => repeatPlayback.onBuffering()}
               />
-              {videoData?.id === videoId && videoData.assessment && <div ref={setAssessmentOverlay} />}
               
               {/* Пилюля «поверни телефон» — ненавязчивая подсказка над нижней
                   панелью. Не блокирует контролы и тапы по видео. */}
@@ -2208,13 +2204,9 @@ export default function VideoPage({ params }: VideoPageProps) {
           )}
         </div>
         </div>
+        </VideoAssessment>
       </div>
 
-  {assessmentOverlay && videoData?.id === videoId && videoData.assessment && (
-    <VideoAssessment key={playbackKey} videoId={videoId} assessment={videoData.assessment}
-      videoRef={videoRef} previewHost={assessmentOverlay} position={currentTime}
-      landscape={isLandscape} onCameraChange={handleCameraChange} />
-  )}
 
   {/* В тренировке полный ряд действий скрыт (мешает флоу), но лайкнуть занятие
       возможность нужна: лайк = избранное, а изнутри ИИ-тренировки его было не

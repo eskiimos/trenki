@@ -1,7 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { createPortal } from 'react-dom';
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { Camera, CameraOff, Play, Volume2, VolumeX } from 'lucide-react';
 import { usePoseCamera } from '@/components/admin/pose/usePoseCamera';
 import { useAssessmentAudio } from '@/components/admin/pose/useAssessmentAudio';
@@ -26,11 +25,11 @@ import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-ass
 
 interface Props {
   videoId: string;
-  assessment: AssessmentMetadata;
+  assessment: AssessmentMetadata | null;
   videoRef: RefObject<HTMLVideoElement | null>;
-  previewHost: HTMLDivElement;
   position: number;
-  landscape: boolean;
+  fillPlayer: boolean;
+  children: ReactNode;
   onCameraChange: (active: boolean) => void;
 }
 
@@ -41,7 +40,14 @@ const REACTION_DELAY_MS = 500;
 const button = 'inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-full px-3 text-sm font-bold focus-visible:outline-2 focus-visible:outline-brand';
 const formatScore = (score: number | null) => score === null ? '—' : `${Math.round(score)}%`;
 
-export default function VideoAssessment({ videoId, assessment, videoRef, previewHost, position, landscape, onCameraChange }: Props) {
+export default function VideoAssessment({ assessment, ...props }: Props) {
+  if (!assessment) return props.children;
+  return <AssessedVideo {...props} assessment={assessment} />;
+}
+
+function AssessedVideo({
+  videoId, assessment, videoRef, position, fillPlayer, children, onCameraChange,
+}: Omit<Props, 'assessment'> & { assessment: AssessmentMetadata }) {
   const [opened, setOpened] = useState(false);
   const [phase, setPhase] = useState<Phase>('ready');
   const phaseRef = useRef<Phase>('ready');
@@ -332,46 +338,52 @@ export default function VideoAssessment({ videoId, assessment, videoRef, preview
   if (phase === 'paused' || phase === 'finished') hint = message ?? 'Видео на паузе.';
   const problem = cameraError || error;
 
+  const splitLayout = fillPlayer
+    ? 'grid-rows-[minmax(0,3fr)_minmax(0,2fr)] landscape:grid-cols-[minmax(0,3fr)_minmax(0,2fr)] landscape:grid-rows-1'
+    : 'md:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]';
+
   return (
-    <section aria-label="Отслеживание движений" className={landscape
-      ? 'fixed inset-x-0 bottom-0 z-[51] flex min-h-14 items-center gap-2 bg-surface px-3 text-ink'
-      : 'flex flex-wrap items-center gap-x-3 gap-y-2 bg-surface px-4 py-3 text-ink'}>
-      <button className={`${button} ${cameraOn && !canRetry ? 'border border-white/20 bg-white/10' : 'bg-brand text-night'}`}
-        type="button" aria-pressed={cameraOn && !canRetry} onClick={cameraOn && !canRetry ? close : open}>
-        {cameraOn && !canRetry ? <CameraOff size={17} aria-hidden /> : <Camera size={17} aria-hidden />}
-        {cameraOn && !canRetry ? 'Выключить камеру' : canRetry ? 'Повторить' : 'Включить камеру'}
-      </button>
-      {cameraOn && withReference && <button type="button" onClick={audio.toggle} aria-pressed={audio.enabled} aria-label="Голосовые подсказки"
-        className={`${button} border border-white/20 bg-white/10`}>
-        {audio.enabled ? <Volume2 size={18} aria-hidden /> : <VolumeX size={18} aria-hidden />}
-      </button>}
-      {preparing && manualStart && readiness.ready && <button type="button" className={`${button} bg-brand text-night`} onClick={playPrepared}>
-        <Play size={16} aria-hidden /> Начать видео
-      </button>}
-      <div className={landscape ? 'min-w-0 flex-1 text-xs text-muted' : 'min-w-36 flex-1 text-xs text-muted'}>
-        {phase === 'finished' && score !== null && <strong className="mr-2 text-sm text-brand">{formatScore(score)}</strong>}
-        <span role={problem ? 'alert' : 'status'}>{problem || hint}</span>
-        {!problem && cameraOn && audio.notice && <p className="mt-1">{audio.notice}</p>}
+    <div className={fillPlayer ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+      <div className={`${fillPlayer ? 'min-h-0 flex-1' : ''} ${cameraOn ? `grid gap-1 bg-black ${splitLayout}` : ''}`}>
+        <div className={fillPlayer ? 'h-full min-h-0 min-w-0' : 'min-w-0'}>{children}</div>
+        <div hidden={!cameraOn}
+          className={`relative min-w-0 overflow-hidden bg-black ${fillPlayer ? 'min-h-0' : 'h-36 md:h-auto'}`}>
+          <video ref={previewVideoRef} aria-label="Предпросмотр фронтальной камеры" muted playsInline
+            className="absolute inset-0 size-full -scale-x-100 object-contain" />
+          <canvas ref={previewCanvasRef} aria-hidden className="absolute inset-0 size-full -scale-x-100" />
+          <span className="pointer-events-none absolute top-2 left-2 rounded-full bg-black/75 px-2 py-1 text-xs text-white">Камера</span>
+          {cameraStatus !== 'ready' && <span className="absolute inset-0 grid place-items-center p-2 text-center text-xs text-white">
+            {cameraError ? 'Камера недоступна' : 'Включаю камеру…'}
+          </span>}
+        </div>
       </div>
-      {createPortal(
-        <div hidden={!cameraOn} className="pointer-events-none absolute top-2 right-2 left-2 z-[41]">
-          <div className="ml-auto w-[29%] min-w-20 max-w-48 overflow-hidden rounded-xl border border-white/25 bg-black/85">
-            <div className="relative aspect-[4/3]">
-              <video ref={previewVideoRef} aria-label="Предпросмотр фронтальной камеры" muted playsInline
-                className="absolute inset-0 size-full -scale-x-100 object-contain" />
-              <canvas ref={previewCanvasRef} aria-hidden className="absolute inset-0 size-full -scale-x-100" />
-              {cameraStatus !== 'ready' && <span className="absolute inset-0 grid place-items-center p-1 text-center text-[11px] text-white">
-                {cameraError ? 'Камера недоступна' : 'Включаю камеру…'}
-              </span>}
-            </div>
-            {withReference && reference && !problem && <div className="border-t border-white/15 px-1.5 py-1 text-[11px] leading-tight text-white">
-              <div>Сходство <strong className="text-brand">{formatScore(liveScore)}</strong></div>
-              {liveTempo !== null && <div>Темп <strong className="text-brand">{formatScore(liveTempo)}</strong></div>}
-            </div>}
+      <section aria-label="Отслеживание движений" className="shrink-0 bg-surface px-4 py-2 text-ink">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <button className={`${button} ${cameraOn && !canRetry ? 'border border-white/20 bg-white/10' : 'bg-brand text-night'}`}
+              type="button" aria-pressed={cameraOn && !canRetry} onClick={cameraOn && !canRetry ? close : open}>
+              {cameraOn && !canRetry ? <CameraOff size={17} aria-hidden /> : <Camera size={17} aria-hidden />}
+              {cameraOn && !canRetry ? 'Выключить камеру' : canRetry ? 'Повторить' : 'Включить камеру'}
+            </button>
+            {cameraOn && withReference && <button type="button" onClick={audio.toggle} aria-pressed={audio.enabled} aria-label="Голосовые подсказки"
+              className={`${button} border border-white/20 bg-white/10`}>
+              {audio.enabled ? <Volume2 size={18} aria-hidden /> : <VolumeX size={18} aria-hidden />}
+            </button>}
+            {preparing && manualStart && readiness.ready && <button type="button" className={`${button} bg-brand text-night`} onClick={playPrepared}>
+              <Play size={16} aria-hidden /> Начать видео
+            </button>}
           </div>
-        </div>,
-        previewHost,
-      )}
-    </section>
+          {cameraOn && withReference && reference && !problem && <div className="mt-1.5 flex flex-wrap gap-x-3 text-xs text-ink">
+            <span>Сходство <strong className="text-brand">{formatScore(liveScore)}</strong></span>
+            {liveTempo !== null && <span>Темп <strong className="text-brand">{formatScore(liveTempo)}</strong></span>}
+          </div>}
+          <div className="mt-1.5 text-xs text-muted">
+            {phase === 'finished' && score !== null && <strong className="mr-2 text-sm text-brand">{formatScore(score)}</strong>}
+            <span role={problem ? 'alert' : 'status'}>{problem || hint}</span>
+            {!problem && cameraOn && audio.notice && <p className="mt-1">{audio.notice}</p>}
+          </div>
+        </div>
+      </section>
+    </div>
   );
 }
