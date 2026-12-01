@@ -18,15 +18,16 @@ import Toast from '@/components/Toast';
 import { isKinescopeUrl, getKinescopeDirectUrl } from '@/lib/videoQuality';
 import { calculateWorkoutGains, CharacteristicType } from '@/lib/characteristics';
 import { openSubscriptionModal } from '@/lib/subscription-modal';
-// Кнопки «Скачать» и «Камера» (PoseTracker) убраны 2026-07-31 — функционал пока
-// не используется. isVideoDownloaded/getOfflineVideo остаются: уже скачанные
-// видео продолжают играть офлайн.
+// Уже скачанные видео продолжают играть офлайн.
 import { isVideoDownloaded, getOfflineVideo } from '@/lib/offlineVideos';
 import { useWorkoutRepeat } from '@/hooks/useWorkoutRepeat';
 import { evaluatePlaybackSeek, getPlaybackPermissions, rewindPlaybackTarget, type PlaybackMode, type PlaybackSeekDecision, type PlaybackSeekIntent } from '@/lib/training/playback-policy';
 import type { PlaybackRepeatSegment } from '@/lib/training/repeat-settings';
 import { readWorkoutCheckpoint } from '@/lib/training/workout-checkpoint';
 import { workoutPath } from '@/lib/training/workout-navigation';
+import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-assessment';
+
+import VideoAssessment from '@/components/video/VideoAssessment';
 
 const NO_REPEAT_SEGMENTS: PlaybackRepeatSegment[] = [];
 const END_EPSILON_SEC = 0.5;
@@ -81,6 +82,7 @@ interface VideoData {
   loadType?: string | null;
   muscleGroup?: string | null;
   repeatSegments?: PlaybackRepeatSegment[];
+  assessment?: AssessmentMetadata | null;
 }
 
 // O-3: сохранение тайм-кода просмотра в localStorage, чтобы при обновлении/
@@ -202,6 +204,12 @@ export default function VideoPage({ params }: VideoPageProps) {
   const repeatEnabled = fromWorkout || watchMode === 'training';
   const hasWorkoutRepeats = repeatEnabled && repeatSegments.some(segment => segment.repeat?.enabled);
   const playbackKey = `${videoId}:${fromWorkout ? sessionId ?? 'workout' : 'standalone'}`;
+  const assessmentFrameRef = useRef<HTMLDivElement>(null);
+  const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
+  const cameraActive = cameraPlaybackKey === playbackKey;
+  const handleCameraChange = useCallback((active: boolean) => {
+    setCameraPlaybackKey(active ? playbackKey : null);
+  }, [playbackKey]);
 
   // Скачано ли видео в офлайн (питает офлайн-баннер и выбор источника
   // воспроизведения; сама кнопка «Скачать» убрана — см. комментарий ниже).
@@ -1115,8 +1123,8 @@ export default function VideoPage({ params }: VideoPageProps) {
       // Для iOS Safari - используем webkitEnterFullscreen на самом video элементе
       const video = videoRef.current;
       // Video-only fullscreen cannot display the repeat buttons. Prefer the
-      // container/landscape fallback whenever this workout has repeat rules.
-      if (video && !hasWorkoutRepeats && (video as any).webkitEnterFullscreen) {
+      // container/landscape fallback for repeat rules or the camera preview.
+      if (video && !hasWorkoutRepeats && !cameraActive && (video as any).webkitEnterFullscreen) {
         try {
           (video as any).webkitEnterFullscreen();
           return;
@@ -1127,7 +1135,7 @@ export default function VideoPage({ params }: VideoPageProps) {
       }
 
       // Для остальных браузеров - используем родительский контейнер видео
-      const element = videoRef.current?.parentElement;
+      const element = videoData?.assessment ? assessmentFrameRef.current : videoRef.current?.parentElement;
       if (!element) return;
 
       if (element.requestFullscreen) {
@@ -1284,8 +1292,9 @@ export default function VideoPage({ params }: VideoPageProps) {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (!videoRef.current) return;
 
-      // Не перехватываем клавиши, когда пользователь печатает в поле ввода.
+      // Сохраняем нативное управление полями и активацию кнопок пробелом.
       if (
+        (e.key === ' ' && e.target instanceof HTMLButtonElement) ||
         e.target instanceof HTMLInputElement ||
         e.target instanceof HTMLTextAreaElement ||
         (e.target instanceof HTMLElement && e.target.isContentEditable)
@@ -1331,11 +1340,7 @@ export default function VideoPage({ params }: VideoPageProps) {
           break;
         case 'f':
           e.preventDefault();
-          if (document.fullscreenElement) {
-            document.exitFullscreen();
-          } else {
-            videoRef.current.parentElement?.requestFullscreen();
-          }
+          toggleFullscreen();
           break;
         case '0':
         case 'home':
@@ -1403,6 +1408,8 @@ export default function VideoPage({ params }: VideoPageProps) {
 
   // Контейнер с адаптацией для ландшафтного режима на мобильных
   const containerClass = `min-h-screen bg-[#101530] ${isLandscape ? 'overflow-hidden h-screen' : ''}`;
+  const assessment = videoData?.id === videoId ? videoData.assessment : null;
+  const fillPlayer = isLandscape || (isFullscreen && Boolean(assessment));
   // Нижний отступ = высота фиксированного тапбара (72px контента) + safe-area
   // (home-indicator) + запас. Фиксированный pb-20 (80px) не хватал на iPhone —
   // поле комментариев пряталось за баром (те же грабли были в /calendar).
@@ -1534,13 +1541,15 @@ export default function VideoPage({ params }: VideoPageProps) {
       )}
 
       {/* Video Player */}
-      <div className={isLandscape ? 'fixed inset-0 z-50' : 'relative'}>
-        <div
-          className={`${isLandscape ? 'w-full h-full bg-black flex items-center justify-center' : 'bg-black'}`}
-        >
+      <div ref={assessmentFrameRef} className={isLandscape ? 'fixed inset-0 z-50 flex flex-col bg-black'
+        : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'}>
+        <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
+          fillPlayer={fillPlayer} onCameraChange={handleCameraChange}
+          assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
+        <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
           <div
             ref={playerContainerRef}
-            className={`${isLandscape ? 'w-full h-full' : 'aspect-video'} relative overflow-hidden`}
+            className={`${fillPlayer ? 'w-full h-full' : 'aspect-video'} relative overflow-hidden`}
             // ВАЖНО (Android): авто-показ контролов только для реальной мыши.
             // На тач-устройствах тап генерит синтетический mousemove → раньше
             // он показывал контролы, а tap-toggle через 250мс их прятал →
@@ -1581,7 +1590,7 @@ export default function VideoPage({ params }: VideoPageProps) {
               <video
                 key={playbackKey}
                 ref={workoutVideoRef}
-                className={`w-full h-full ${isLandscape ? 'object-contain' : 'object-cover'}`}
+                className={`w-full h-full ${fillPlayer ? 'object-contain' : 'object-cover'}`}
                 src={kinescopeDirectUrl || videoData?.videoUrl || '/video/trenka.mp4'}
                 poster={videoData?.thumbnail}
                 autoPlay={!fromWorkout || !sessionId}
@@ -2195,7 +2204,9 @@ export default function VideoPage({ params }: VideoPageProps) {
           )}
         </div>
         </div>
+        </VideoAssessment>
       </div>
+
 
   {/* В тренировке полный ряд действий скрыт (мешает флоу), но лайкнуть занятие
       возможность нужна: лайк = избранное, а изнутри ИИ-тренировки его было не
@@ -2226,10 +2237,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     </div>
   )}
 
-  {/* Пилюли действий (скрываем в ландшафтном режиме на мобилках и в тренировке —
-      там ряд пуст). «Скачать» и «Камера» убраны по решению владельца 2026-07-31:
-      функционал пока не используется (логика скачивания/PoseTracker сохранена —
-      вернуть можно, восстановив кнопки). */}
+  {/* Действия свободного просмотра скрыты в ландшафтном режиме и внутри тренировки. */}
   {!fromWorkout && (
   <div className={`bg-[#101530] ${isLandscape ? 'hidden' : ''}`}>
         <div className="px-4 pt-4">

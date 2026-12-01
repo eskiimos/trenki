@@ -29,12 +29,12 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, frame: number[] | un
     const p = point2d(frame, i);
     return { x: rect.x + p.x * rect.w, y: rect.y + p.y * rect.h, v: p.v };
   };
+  const strokeScale = Math.min(1, Math.max(0.35, rect.w / 260));
   ctx.lineCap = 'round';
-  ctx.lineWidth = 3;
   // Контур под линией — скелет читается и на светлом, и на тёмном кадре
   for (const pass of [0, 1] as const) {
     ctx.strokeStyle = pass === 0 ? 'rgba(6,9,25,0.85)' : '#A1FF4A';
-    ctx.lineWidth = pass === 0 ? 6 : 3;
+    ctx.lineWidth = (pass === 0 ? 6 : 3) * strokeScale;
     for (const [a, b] of SKELETON_EDGES) {
       if (allowedPoints && (!allowedPoints.includes(a) || !allowedPoints.includes(b))) continue;
       const pa = at(a);
@@ -52,10 +52,10 @@ export function drawSkeleton(ctx: CanvasRenderingContext2D, frame: number[] | un
     const p = at(i);
     if (p.v < MIN_VIS) continue;
     ctx.beginPath();
-    ctx.arc(p.x, p.y, highlights.includes(i) ? 6 : 4, 0, Math.PI * 2);
+    ctx.arc(p.x, p.y, (highlights.includes(i) ? 6 : 4) * strokeScale, 0, Math.PI * 2);
     ctx.fillStyle = highlights.includes(i) ? '#FFB547' : '#F9F8FE';
     ctx.fill();
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 2 * strokeScale;
     ctx.strokeStyle = '#060919';
     ctx.stroke();
   }

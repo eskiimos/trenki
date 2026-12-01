@@ -21,8 +21,9 @@ const repeat = { enabled: true, seekToMs: 0, promptDelayMs: 7000, promptDuration
 const segment = { startMs: 5000, endMs: 15000, repeat };
 const video = () => ({
   id: 'video', title: 'Exercise', videoUrl: 's3://video.mp4', coauthors: [],
+  isPublished: true, tags: [], videoTags: [], poseTrackingEnabled: null, updatedAt: new Date('2026-12-01Z'),
   poseReference: {
-    segments: [{ ...segment, assessment: assessmentPreset('legs') }], durationSec: 60,
+    segments: [{ ...segment, assessment: assessmentPreset('legs') }], durationSec: 60, frameCount: 600, updatedAt: new Date('2026-12-01Z'),
     framesUrl: 's3://private-reference', createdById: 'private-admin', frames: ['private-points'],
   },
 });
@@ -46,7 +47,7 @@ describe('video repeat metadata shares the video content access', () => {
     expect(mocks.resolveUrl).not.toHaveBeenCalled();
   });
 
-  it('selects only reference timings and removes the internal reference from the response', async () => {
+  it('returns safe assessment metadata while keeping repeat prompts and storage details separate', async () => {
     const response = await GET(request(), context);
     expect(response.status).toBe(200);
     const result = await response.json();
@@ -56,8 +57,12 @@ describe('video repeat metadata shares the video content access', () => {
     expect(JSON.stringify(result)).not.toContain('private-');
     expect(result.repeatSegments[0]).not.toHaveProperty('assessment');
     const select = mocks.find.mock.calls[0][0].select;
-    expect(select.poseReference).toEqual({ select: { segments: true, durationSec: true } });
-    expect(JSON.stringify(select)).not.toMatch(/frames|createdById/);
+    expect(result.assessment).toMatchObject({
+      kind: 'reference', durationMs: 60000, frameCount: 600,
+      segments: [{ ...segment, assessment: assessmentPreset('legs') }],
+    });
+    expect(select.poseReference).toEqual({ select: { segments: true, durationSec: true, updatedAt: true, frameCount: true } });
+    expect(JSON.stringify(select)).not.toMatch(/framesUrl|createdById/);
     expect(mocks.gate.mock.invocationCallOrder[0]).toBeLessThan(mocks.find.mock.invocationCallOrder[0]);
   });
 
