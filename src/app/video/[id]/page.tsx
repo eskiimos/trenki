@@ -205,11 +205,50 @@ export default function VideoPage({ params }: VideoPageProps) {
   const hasWorkoutRepeats = repeatEnabled && repeatSegments.some(segment => segment.repeat?.enabled);
   const playbackKey = `${videoId}:${fromWorkout ? sessionId ?? 'workout' : 'standalone'}`;
   const assessmentFrameRef = useRef<HTMLDivElement>(null);
+  const [assessmentFocusKey, setAssessmentFocusKey] = useState<string | null>(null);
+  const assessmentFocus = assessmentFocusKey === playbackKey;
   const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
   const cameraActive = cameraPlaybackKey === playbackKey;
   const handleCameraChange = useCallback((active: boolean) => {
     setCameraPlaybackKey(active ? playbackKey : null);
   }, [playbackKey]);
+
+  useEffect(() => {
+    if (!assessmentFocus) return;
+    const frame = assessmentFrameRef.current;
+    if (!frame) return;
+    const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const overflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    frame.querySelector<HTMLButtonElement>('[data-assessment-fullscreen]')?.focus({ preventScroll: true });
+
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setAssessmentFocusKey(null);
+      }
+      if (event.key !== 'Tab' || !frame) return;
+      const items = Array.from(frame.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled)'))
+        .filter(element => element.getClientRects().length > 0);
+      const first = items[0];
+      const last = items.at(-1);
+      const focused = document.activeElement;
+      if (event.shiftKey && (focused === first || !frame.contains(focused))) {
+        event.preventDefault();
+        last?.focus();
+      } else if (!event.shiftKey && (focused === last || !frame.contains(focused))) {
+        event.preventDefault();
+        first?.focus();
+      }
+    }
+
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = overflow;
+      document.removeEventListener('keydown', onKeyDown);
+      previousFocus?.focus({ preventScroll: true });
+    };
+  }, [assessmentFocus]);
 
   // Скачано ли видео в офлайн (питает офлайн-баннер и выбор источника
   // воспроизведения; сама кнопка «Скачать» убрана — см. комментарий ниже).
@@ -386,6 +425,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   useEffect(() => {
     if (!videoId) return;
     const controller = new AbortController();
+    setAssessmentFocusKey(null);
     resumeAppliedRef.current = false;
     positionSequenceRef.current = 0;
     lastCheckpointRef.current = null;
@@ -612,6 +652,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         setCharacteristicsGains(data.gains);
         setNewCharacteristics(data.newCharacteristics);
         setGainXp({ xp: data.xpEarned ?? 0, mult: data.tempoMultiplier ?? 1 });
+        setAssessmentFocusKey(null);
         setShowGainsModal(true);
 
         // Обновляем локальный профиль
@@ -1024,7 +1065,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         // Подсказка «поверни телефон» — один раз НА УСТРОЙСТВО (localStorage),
         // а не при каждом запуске видео. Фолбэк при недоступном Fullscreen API
         // (toggleFullscreen) показывает её всегда, независимо от этого флага.
-        if (!hasShownHintRef.current) {
+        if (!assessmentFocus && !isFullscreen && !isLandscape && !hasShownHintRef.current) {
           hasShownHintRef.current = true;
           let alreadySeen = false;
           try {
@@ -1099,6 +1140,12 @@ export default function VideoPage({ params }: VideoPageProps) {
 
   // Универсальная функция для fullscreen с кроссбраузерной поддержкой
   const toggleFullscreen = () => {
+    // Keep both panels in one viewport, including on iOS with video-only fullscreen.
+    if (assessmentFocus || (cameraActive && !isFullscreen)) {
+      setAssessmentFocusKey(assessmentFocus ? null : playbackKey);
+      showControlsTemporarily();
+      return;
+    }
     const supported = checkFullscreenSupport();
     
     if (!supported) {
@@ -1409,7 +1456,8 @@ export default function VideoPage({ params }: VideoPageProps) {
   // Контейнер с адаптацией для ландшафтного режима на мобильных
   const containerClass = `min-h-screen bg-[#101530] ${isLandscape ? 'overflow-hidden h-screen' : ''}`;
   const assessment = videoData?.id === videoId ? videoData.assessment : null;
-  const fillPlayer = isLandscape || (isFullscreen && Boolean(assessment));
+  const assessmentFullscreen = assessmentFocus || (isFullscreen && Boolean(assessment));
+  const fillPlayer = isLandscape || assessmentFullscreen;
   // Нижний отступ = высота фиксированного тапбара (72px контента) + safe-area
   // (home-indicator) + запас. Фиксированный pb-20 (80px) не хватал на iPhone —
   // поле комментариев пряталось за баром (те же грабли были в /calendar).
@@ -1541,10 +1589,17 @@ export default function VideoPage({ params }: VideoPageProps) {
       )}
 
       {/* Video Player */}
-      <div ref={assessmentFrameRef} className={isLandscape ? 'fixed inset-0 z-50 flex flex-col bg-black'
-        : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'}>
+      <div ref={assessmentFrameRef}
+        role={assessmentFocus ? 'dialog' : undefined}
+        aria-modal={assessmentFocus || undefined}
+        aria-label={assessmentFocus ? 'Тренировка с камерой' : undefined}
+        className={`${isLandscape || assessmentFocus ? 'fixed inset-0 z-50 flex flex-col bg-black'
+          : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'} ${assessmentFocus
+          ? 'pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
+          : ''}`}>
         <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
-          fillPlayer={fillPlayer} onCameraChange={handleCameraChange}
+          fillPlayer={fillPlayer} fullscreen={assessmentFullscreen} playing={isPlaying}
+          onCameraChange={handleCameraChange} onToggleFullscreen={toggleFullscreen} onTogglePlayback={togglePlay}
           assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
         <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
           <div
@@ -1763,7 +1818,7 @@ export default function VideoPage({ params }: VideoPageProps) {
               
               {/* Пилюля «поверни телефон» — ненавязчивая подсказка над нижней
                   панелью. Не блокирует контролы и тапы по видео. */}
-              {showFullscreenHint && (
+              {showFullscreenHint && !assessmentFocus && !isFullscreen && !isLandscape && (
                 <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
                   <div className="flex items-center gap-2 bg-black/70 backdrop-blur-sm rounded-full px-4 py-2">
                     <Smartphone size={16} className="text-[#A1FF4A] rotate-90 flex-shrink-0" />
@@ -2071,9 +2126,9 @@ export default function VideoPage({ params }: VideoPageProps) {
                 <button
                   onClick={toggleFullscreen}
                   className="transition-opacity hover:opacity-80 p-2 text-white"
-                  title={isFullscreen ? 'Выход из полноэкранного режима' : 'Полноэкранный режим'}
+                  title={isFullscreen || assessmentFocus ? 'Выход из полноэкранного режима' : 'Полноэкранный режим'}
                 >
-                  {isFullscreen
+                  {isFullscreen || assessmentFocus
                     ? <Minimize size={isLandscape ? 24 : 18} />
                     : <Maximize size={isLandscape ? 24 : 18} />}
                 </button>
