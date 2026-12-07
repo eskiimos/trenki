@@ -49,17 +49,23 @@ npm run dev                 # http://localhost:3000
 | Команда | Что делает |
 |---|---|
 | `npm run dev` / `start` | Next.js |
-| `npm run build` | `generate:icons`, затем `next build` |
+| `npm run build` | Подготовка иконок и моделей MediaPipe, затем `next build` |
 | `npm test` / `test:watch` / `test:coverage` | Vitest (`tests/lib`) |
 | `npm run lint` | ESLint |
 | `npm run seed` | `prisma/seed.ts` |
 | `npm run generate:icons` | PWA-иконки 192/512 из `public/icons/icon-app.svg`; нужен `sharp`, которого нет в зависимостях, без него пишет предупреждение и пропускает |
 
-Перед пушем в `main` (это автодеплой на прод) прогоняйте вручную, CI этого не делает:
+### Локальная проверка перед мержем
+
+Запустите из корня ветки PR:
 
 ```bash
-npm test && npm run lint && npx tsc --noEmit
+./scripts/check-before-merge.sh
 ```
+
+Скрипт переустанавливает `node_modules` по `package-lock.json`, запускает тесты и делает production-сборку с проверкой TypeScript. При ошибке он останавливается и возвращает код ошибки. Для первого прогона нужен доступ к реестру npm и источникам файлов сборки.
+
+Если PR меняет схему Prisma, дополнительно прогоните `npx prisma migrate deploy` с `DATABASE_URL` тестовой PostgreSQL.
 
 ## Переменные окружения
 
