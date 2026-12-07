@@ -1,5 +1,9 @@
 'use client';
 
+import ReceiptEmailField from '@/components/ReceiptEmailField';
+import { parseReceiptEmail } from '@/lib/payments/receipt';
+import type { ReceiptEmailMode } from '@/lib/payments/receipt-contact';
+
 // Родительский кабинет: список детей (ParentLink) с прогрессом read-only —
 // звание/уровень/XP, стрик, активность за неделю, потенциал. Детского тапбара
 // здесь нет намеренно: родителю нужен только обзор.
@@ -86,6 +90,8 @@ const ChildCardView = ({
   const xpPercent = Math.min(100, Math.round((g.xpIntoLevel / Math.max(1, g.xpForNext)) * 100));
   const pricing = useSubscriptionPricing();
   const [paying, setPaying] = useState(false);
+  const [receiptEmail, setReceiptEmail] = useState('');
+  const [needsReceiptEmail, setNeedsReceiptEmail] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   // Персональная цена РЕБЁНКА (его промокод тренера): init с childId спишет
   // именно её — на кнопке должна стоять та же сумма, а не базовая.
@@ -94,6 +100,7 @@ const ChildCardView = ({
     isIntro: boolean;
     introPaymentsLeft: number;
     basePriceRub: number;
+    receiptEmailMode?: ReceiptEmailMode;
     quarter?: { enabled: boolean; priceRub: number; perMonthRub: number; savingsRub: number };
   } | null>(null);
   // Цена не загрузилась — платить можно (сумму покажет банк), но не «вслепую»
@@ -159,8 +166,13 @@ const ChildCardView = ({
   };
 
   // Оплата подписки ребёнка родителем: T-Bank Init с childId → редирект на оплату
+  const showReceiptEmail = needsReceiptEmail || childPricing?.receiptEmailMode === 'manual';
   const handleSubscribe = async () => {
     if (paying) return;
+    if (showReceiptEmail && !parseReceiptEmail(receiptEmail)) {
+      setPayError('Введи действующий email для чека');
+      return;
+    }
     setPaying(true);
     setPayError(null);
     try {
@@ -168,13 +180,14 @@ const ChildCardView = ({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ childId: child.id, plan: isQuarter ? 'quarter' : 'month' }),
+        body: JSON.stringify({ childId: child.id, plan: isQuarter ? 'quarter' : 'month', receiptEmail: showReceiptEmail ? receiptEmail : undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.paymentURL) {
         window.location.href = data.paymentURL;
         return;
       }
+      if (data?.code === 'RECEIPT_EMAIL_REQUIRED') setNeedsReceiptEmail(true);
       setPayError(data?.error || 'Не удалось перейти к оплате');
     } catch {
       setPayError('Сетевая ошибка. Проверь подключение.');
@@ -353,6 +366,11 @@ const ChildCardView = ({
                 ))}
               </div>
             )}
+            {showReceiptEmail ? (
+              <ReceiptEmailField value={receiptEmail} onChange={setReceiptEmail} />
+            ) : childPricing?.receiptEmailMode === 'account' ? (
+              <p className="mt-3 text-xs text-muted">Чек придёт на email из профиля</p>
+            ) : null}
             <button
               type="button"
               onClick={handleSubscribe}

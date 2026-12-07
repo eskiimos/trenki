@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAuthUser } from '@/lib/coach/guards';
 import { logger } from '@/lib/logger';
+import { canAccessAdmin } from '@/lib/admin-permissions';
 
 // DELETE — удалить свой комментарий к шортсу. Автор — из httpOnly-сессии
 // (раньше роут брал userId=telegramId из query: любой, кто знает чужой
@@ -22,7 +23,7 @@ export async function DELETE(
     if (!comment || comment.shortId !== shortId) {
       return NextResponse.json({ error: 'Комментарий не найден' }, { status: 404 });
     }
-    if (comment.userId !== auth.user.id && !auth.user.isAdmin) {
+    if (comment.userId !== auth.user.id && !canAccessAdmin(auth.user, 'moderation')) {
       return NextResponse.json({ error: 'Можно удалять только свои комментарии' }, { status: 403 });
     }
     await prisma.shortComment.delete({ where: { id: commentId } });

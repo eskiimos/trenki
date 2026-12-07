@@ -1,5 +1,8 @@
 'use client';
 
+import { useAdminAccess } from '@/components/admin/access';
+import { canAccessAdmin } from '@/lib/admin-permissions';
+
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import MultiLevelTagFilter from '@/components/MultiLevelTagFilter';
@@ -352,6 +355,7 @@ function Req() {
 }
 
 const AdminVideosPage = () => {
+  const canNotify = canAccessAdmin(useAdminAccess(), 'notifications');
   const [trainers, setTrainers] = useState<Trainer[]>([]);
   const [videos, setVideos] = useState<Video[]>([]);
   const [isLoading, setIsLoading] = useState(false);
@@ -2713,32 +2717,34 @@ const AdminVideosPage = () => {
                       <Eye size={20} aria-hidden />
                       Просмотр
                     </Link>
-                    <AdminButton
-                      type="button"
-                      tone={video.athletesNotifiedAt ? 'secondary' : 'primary'}
-                      onClick={() => handleNotifyAthletes(video)}
-                      disabled={!video.isPublished || isJobActive(mediaJobs[video.id])}
-                      title={
-                        isJobActive(mediaJobs[video.id])
-                          ? 'Дождитесь окончания обработки видео'
-                          : !video.isPublished
-                            ? 'Сначала опубликуйте видео'
-                            : undefined
-                      }
-                    >
-                      {video.athletesNotifiedAt ? (
-                        <>
-                          <BellRing size={20} aria-hidden />
-                          Уведомлены
-                          <Check size={20} aria-hidden />
-                        </>
-                      ) : (
-                        <>
-                          <Bell size={20} aria-hidden />
-                          Опубликовать для атлетов
-                        </>
-                      )}
-                    </AdminButton>
+                    {canNotify && (
+                      <AdminButton
+                        type="button"
+                        tone={video.athletesNotifiedAt ? 'secondary' : 'primary'}
+                        onClick={() => handleNotifyAthletes(video)}
+                        disabled={!video.isPublished || isJobActive(mediaJobs[video.id])}
+                        title={
+                          isJobActive(mediaJobs[video.id])
+                            ? 'Дождитесь окончания обработки видео'
+                            : !video.isPublished
+                              ? 'Сначала опубликуйте видео'
+                              : undefined
+                        }
+                      >
+                        {video.athletesNotifiedAt ? (
+                          <>
+                            <BellRing size={20} aria-hidden />
+                            Уведомлены
+                            <Check size={20} aria-hidden />
+                          </>
+                        ) : (
+                          <>
+                            <Bell size={20} aria-hidden />
+                            Опубликовать для атлетов
+                          </>
+                        )}
+                      </AdminButton>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleDeleteVideo(video.id)}

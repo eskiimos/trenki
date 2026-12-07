@@ -1,93 +1,82 @@
 import { NextRequest, NextResponse } from 'next/server';
-import prisma from '@/lib/prisma';
+import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
+import { hasAdminPermissions, isAdminPermission } from '@/lib/admin-permissions';
 
-/**
- * Находит пользователя по identifier — пробует email, потом User.id,
- * потом telegramId. Это нужно потому что email-юзеры имеют синтетический
- * telegramId="email_..." — раньше их нельзя было сделать админом.
- */
-async function findUserByAnyIdentifier(identifier: string) {
-  const trimmed = identifier.trim();
-  if (!trimmed) return null;
+async function findUser(identifier: unknown) {
+  if (typeof identifier !== 'string' || !identifier.trim()) return null;
 
-  if (trimmed.includes('@')) {
-    return prisma.user.findUnique({ where: { email: trimmed.toLowerCase() } });
+  const value = identifier.trim();
+  if (value.includes('@')) {
+    return prisma.user.findUnique({ where: { email: value.toLowerCase() } });
   }
-
-  // cuid выглядит как "cm..." (24 chars), User.id у нас @default(cuid())
-  const byId = await prisma.user.findUnique({ where: { id: trimmed } });
-  if (byId) return byId;
-
-  return prisma.user.findUnique({ where: { telegramId: trimmed } });
+  return (await prisma.user.findUnique({ where: { id: value } }))
+    ?? (await prisma.user.findUnique({ where: { telegramId: value } }));
 }
 
-/** GET /api/admin/admins — список всех администраторов */
 export async function GET(request: NextRequest) {
   const denied = await requireAdminAsync(request);
   if (denied) return denied;
 
   const admins = await prisma.user.findMany({
-    where: { isAdmin: true },
+    where: { OR: [{ isAdmin: true }, { adminPermissions: { isEmpty: false } }] },
     select: {
       id: true,
-      telegramId: true,
       firstName: true,
       lastName: true,
       username: true,
       email: true,
-      createdAt: true,
+      isAdmin: true,
+      adminPermissions: true,
     },
     orderBy: { createdAt: 'asc' },
   });
-
   return NextResponse.json({ admins });
 }
 
-/** POST /api/admin/admins — назначить пользователя админом */
-export async function POST(request: NextRequest) {
+async function changeAccess(request: NextRequest, action: 'add' | 'edit' | 'remove') {
   const denied = await requireAdminAsync(request);
   if (denied) return denied;
 
-  const body = await request.json().catch(() => ({}));
-  // Принимаем identifier (новое поле). Для обратной совместимости — поддерживаем
-  // старое поле telegramId, если фронт его ещё шлёт.
-  const identifier: string | undefined = body?.identifier ?? body?.telegramId;
-  if (!identifier || typeof identifier !== 'string') {
-    return NextResponse.json(
-      { error: 'identifier required (email или User ID)' },
-      { status: 400 },
-    );
+  const body = await request.json().catch(() => null);
+  // Старый POST без permissions назначал полный доступ.
+  const permissions = action === 'add' && body?.permissions === undefined ? null : body?.permissions;
+  if (action !== 'remove' && permissions !== null && (
+    !Array.isArray(permissions) || permissions.length === 0 || !permissions.every(isAdminPermission)
+  )) {
+    return NextResponse.json({ error: 'Выбери доступные разделы или полный доступ' }, { status: 400 });
   }
 
-  const user = await findUserByAnyIdentifier(identifier);
-  if (!user) {
+  const user = await findUser(body?.identifier ?? body?.telegramId);
+  if (!user || (action === 'edit' && !hasAdminPermissions(user))) {
     return NextResponse.json({ error: 'Пользователь не найден' }, { status: 404 });
   }
 
-  await prisma.user.update({ where: { id: user.id }, data: { isAdmin: true } });
+  const isAdmin = action !== 'remove' && permissions === null;
+  const adminPermissions = action === 'remove' || isAdmin ? [] : [...new Set<string>(permissions)];
+  const changed = await prisma.user.updateMany({
+    where: {
+      id: user.id,
+      ...(action === 'add' && { isAdmin: false, adminPermissions: { isEmpty: true } }),
+      ...(action === 'edit' && { OR: [{ isAdmin: true }, { adminPermissions: { isEmpty: false } }] }),
+    },
+    data: { isAdmin, adminPermissions },
+  });
+
+  if (!changed.count) {
+    return NextResponse.json({ error: 'Доступ уже изменился. Обнови список.' }, { status: 409 });
+  }
   return NextResponse.json({ success: true });
 }
 
-/** DELETE /api/admin/admins — снять права администратора */
+export async function POST(request: NextRequest) {
+  return changeAccess(request, 'add');
+}
+
+export async function PATCH(request: NextRequest) {
+  return changeAccess(request, 'edit');
+}
+
 export async function DELETE(request: NextRequest) {
-  const denied = await requireAdminAsync(request);
-  if (denied) return denied;
-
-  const body = await request.json().catch(() => ({}));
-  const identifier: string | undefined = body?.identifier ?? body?.telegramId;
-  if (!identifier || typeof identifier !== 'string') {
-    return NextResponse.json(
-      { error: 'identifier required (email или User ID)' },
-      { status: 400 },
-    );
-  }
-
-  const user = await findUserByAnyIdentifier(identifier);
-  if (!user) {
-    return NextResponse.json({ error: 'Пользователь не найден' }, { status: 404 });
-  }
-
-  await prisma.user.update({ where: { id: user.id }, data: { isAdmin: false } });
-  return NextResponse.json({ success: true });
+  return changeAccess(request, 'remove');
 }

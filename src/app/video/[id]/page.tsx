@@ -24,7 +24,7 @@ import { useWorkoutRepeat } from '@/hooks/useWorkoutRepeat';
 import { evaluatePlaybackSeek, getPlaybackPermissions, rewindPlaybackTarget, type PlaybackMode, type PlaybackSeekDecision, type PlaybackSeekIntent } from '@/lib/training/playback-policy';
 import type { PlaybackRepeatSegment } from '@/lib/training/repeat-settings';
 import { readWorkoutCheckpoint } from '@/lib/training/workout-checkpoint';
-import { workoutPath } from '@/lib/training/workout-navigation';
+import { workoutModulePath, workoutPath } from '@/lib/training/workout-navigation';
 import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-assessment';
 
 import VideoAssessment from '@/components/video/VideoAssessment';
@@ -85,8 +85,6 @@ interface VideoData {
   assessment?: AssessmentMetadata | null;
 }
 
-// O-3: сохранение тайм-кода просмотра в localStorage, чтобы при обновлении/
-// выходе/возврате видео продолжалось примерно с места остановки.
 const POS_PREFIX = 'video_pos_';
 const posKey = (id: string) => POS_PREFIX + id;
 
@@ -95,7 +93,7 @@ const posKey = (id: string) => POS_PREFIX + id;
 // (Safari private mode) деградируем до показа раз за сессию.
 const ROTATE_HINT_KEY = 'trenki_rotate_hint_shown';
 
-function saveVideoPosition(id: string, t: number, d: number, endEpsilonSec: number) {
+function saveVideoPosition(id: string, t: number, d: number, endEpsilonSec: number, capturedAt: number) {
   try {
     if (!id || !d || isNaN(d) || isNaN(t)) return;
     // Не храним: вступление (t<5) ИЛИ позицию у самого конца (в пределах
@@ -105,7 +103,7 @@ function saveVideoPosition(id: string, t: number, d: number, endEpsilonSec: numb
       localStorage.removeItem(posKey(id));
       return;
     }
-    localStorage.setItem(posKey(id), JSON.stringify({ t }));
+    localStorage.setItem(posKey(id), JSON.stringify({ t, capturedAt }));
   } catch {
     // localStorage недоступен — просто не сохраняем позицию
   }
@@ -116,7 +114,11 @@ function loadVideoPosition(id: string): number | null {
     const raw = id ? localStorage.getItem(posKey(id)) : null;
     if (!raw) return null;
     const v = JSON.parse(raw);
-    return typeof v?.t === 'number' && isFinite(v.t) ? v.t : null;
+    if (typeof v?.t === 'number' && Number.isFinite(v.t)
+      && typeof v.capturedAt === 'number'
+      && new Date(v.capturedAt).toDateString() === new Date().toDateString()) return v.t;
+    localStorage.removeItem(posKey(id));
+    return null;
   } catch {
     return null;
   }
@@ -136,7 +138,8 @@ export default function VideoPage({ params }: VideoPageProps) {
   const searchParams = useSearchParams();
   const fromWorkout = searchParams.get('fromWorkout') === 'true';
   const sessionId = searchParams.get('sessionId');
-  const workoutHref = workoutPath(sessionId, searchParams.get('from'));
+  const workoutSource = searchParams.get('from');
+  const workoutHref = workoutPath(sessionId, workoutSource);
   const [isPlaying, setIsPlaying] = useState(false);
   const [isLiked, setIsLiked] = useState(false);
   const [likesCount, setLikesCount] = useState(0);
@@ -405,6 +408,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   const [workoutStartAttempt, setWorkoutStartAttempt] = useState(0);
   const waitingForWorkout = !!(fromWorkout && sessionId && workoutStart?.key !== playbackKey);
   const positionSequenceRef = useRef(0);
+  const standalonePositionRef = useRef<{ id: string; time: number; duration: number; capturedAt: number } | null>(null);
   const lastCheckpointRef = useRef<number | null>(null);
   
   // Отслеживание достижения 80% для начисления баллов (обычный просмотр)
@@ -427,6 +431,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     const controller = new AbortController();
     setAssessmentFocusKey(null);
     resumeAppliedRef.current = false;
+    standalonePositionRef.current = null;
     positionSequenceRef.current = 0;
     lastCheckpointRef.current = null;
     lastProgressUpdateRef.current = 0;
@@ -455,8 +460,12 @@ export default function VideoPage({ params }: VideoPageProps) {
             }),
           });
           const data = await res.json();
-          if (!res.ok || typeof data.playbackId !== 'string') throw new Error('Не удалось получить позицию');
           if (controller.signal.aborted || atRevision !== playbackRevisionRef.current) return;
+          if (res.ok && typeof data.restartVideoId === 'string') {
+            router.replace(workoutModulePath(data.restartVideoId, sessionId, workoutSource));
+            return;
+          }
+          if (!res.ok || typeof data.playbackId !== 'string') throw new Error('Не удалось получить позицию');
           const resumeAt = typeof data.resumeAt === 'number' ? data.resumeAt : 0;
           lastCheckpointRef.current = resumeAt;
           setWorkoutStart({ key: playbackKey, playbackId: data.playbackId, resumeAt });
@@ -484,7 +493,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     void notifyVideoStart();
     videoCompletedRef.current = false;
     return () => controller.abort();
-  }, [videoId, fromWorkout, sessionId, playbackKey, workoutStartAttempt]);
+  }, [videoId, fromWorkout, sessionId, playbackKey, workoutStartAttempt, router, workoutSource]);
 
   const saveWorkoutPosition = useCallback((position: number, duration: number, keepalive = false) => {
     if (!fromWorkout || !sessionId || !videoId || workoutStart?.key !== playbackKey
@@ -499,6 +508,7 @@ export default function VideoPage({ params }: VideoPageProps) {
       playbackId: workoutStart.playbackId,
       positionSequence: ++positionSequenceRef.current,
       watchedDuration,
+      capturedAt: lastProgressUpdateRef.current,
     };
     const checkpointKey = `trenki:workout-position:${playbackKey}`;
     const saved = JSON.stringify(checkpoint);
@@ -529,17 +539,27 @@ export default function VideoPage({ params }: VideoPageProps) {
     );
   }, [saveWorkoutPosition]);
 
-  const workoutVideoRef = useCallback((video: HTMLVideoElement | null) => {
+  const flushStandalonePosition = useCallback(() => {
+    const position = standalonePositionRef.current;
+    if (position?.id !== videoId) return;
+    saveVideoPosition(videoId, position.time, position.duration, END_EPSILON_SEC, position.capturedAt);
+  }, [videoId]);
+
+  const attachVideoRef = useCallback((video: HTMLVideoElement | null) => {
     videoRef.current = video;
-    if (video && workoutStart?.key === playbackKey) return () => {
-      flushWorkoutPosition(video);
+    if (!video) return;
+    return () => {
+      if (fromWorkout && workoutStart?.key === playbackKey) flushWorkoutPosition(video);
+      else if (!fromWorkout && !video.ended) flushStandalonePosition();
       if (videoRef.current === video) videoRef.current = null;
     };
-  }, [flushWorkoutPosition, playbackKey, workoutStart]);
+  }, [flushWorkoutPosition, flushStandalonePosition, fromWorkout, playbackKey, workoutStart]);
 
   useEffect(() => {
-    if (!fromWorkout || !sessionId) return;
-    const flush = () => flushWorkoutPosition();
+    const flush = () => {
+      if (fromWorkout) flushWorkoutPosition();
+      else if (!videoRef.current?.ended) flushStandalonePosition();
+    };
     const onVisibility = () => { if (document.hidden) flush(); };
     window.addEventListener('pagehide', flush);
     document.addEventListener('visibilitychange', onVisibility);
@@ -547,7 +567,7 @@ export default function VideoPage({ params }: VideoPageProps) {
       window.removeEventListener('pagehide', flush);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [fromWorkout, sessionId, flushWorkoutPosition]);
+  }, [fromWorkout, flushWorkoutPosition, flushStandalonePosition]);
 
   const repeatPlayback = useWorkoutRepeat({
     videoRef,
@@ -603,6 +623,7 @@ export default function VideoPage({ params }: VideoPageProps) {
           sessionId,
           videoId,
           action: 'complete',
+          playbackId: workoutStart?.playbackId,
         }),
       });
 
@@ -614,6 +635,10 @@ export default function VideoPage({ params }: VideoPageProps) {
         completionNavigationRef.current = setTimeout(() => {
           if (atRevision === playbackRevisionRef.current) router.replace(workoutHref);
         }, 1000); // Небольшая задержка для плавности
+        return true;
+      }
+      if (response.status === 409 && atRevision === playbackRevisionRef.current) {
+        router.replace(workoutHref);
         return true;
       }
       console.error('❌ Failed to complete video:', data);
@@ -1225,6 +1250,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     const atRevision = playbackRevisionRef.current;
     setIsPlaying(false);
     setIsBuffering(false);
+    standalonePositionRef.current = null;
     clearVideoPosition(videoId); // O-3: досмотрено — не возобновляем с конца
     // Возврат назад не снимает зачёт; пропуск вперёд остаётся отмеченным до
     // нового видео. Награды не сбрасываются при повторе того же подхода.
@@ -1644,7 +1670,7 @@ export default function VideoPage({ params }: VideoPageProps) {
             <>
               <video
                 key={playbackKey}
-                ref={workoutVideoRef}
+                ref={attachVideoRef}
                 className={`w-full h-full ${fillPlayer ? 'object-contain' : 'object-cover'}`}
                 src={kinescopeDirectUrl || videoData?.videoUrl || '/video/trenka.mp4'}
                 poster={videoData?.thumbnail}
@@ -1659,7 +1685,8 @@ export default function VideoPage({ params }: VideoPageProps) {
                 onPause={(event) => {
                   const video = event.currentTarget;
                   if (!video.paused) return;
-                  flushWorkoutPosition(video);
+                  if (fromWorkout) flushWorkoutPosition(video);
+                  else if (!video.ended) flushStandalonePosition();
                   if (!video.ended) resumeAfterSeekRef.current = false;
                   cancelBufferingSoon(); setIsPlaying(false); setIsBuffering(false); repeatPlayback.onPause();
                 }}
@@ -1697,15 +1724,12 @@ export default function VideoPage({ params }: VideoPageProps) {
                   stablePositionRef.current = video.currentTime;
                   repeatPlayback.observe();
 
-                  // O-3: периодически сохраняем позицию (не чаще раза в 5с, без
-                  // setState). Только для свободного просмотра и ТОЛЬКО после того,
-                  // как resume применён (resumeAppliedRef) — иначе ранний тик при
-                  // t<5 успел бы стереть сохранённую позицию до её восстановления.
-                  if (!fromWorkout && video.duration && resumeAppliedRef.current) {
-                    const nowTs = Date.now();
-                    if (nowTs - lastPosSaveRef.current > 5000) {
-                      lastPosSaveRef.current = nowTs;
-                      saveVideoPosition(videoId, video.currentTime, video.duration, END_EPSILON_SEC);
+                  if (!fromWorkout && !video.paused && video.duration && resumeAppliedRef.current) {
+                    const capturedAt = Date.now();
+                    standalonePositionRef.current = { id: videoId, time: video.currentTime, duration: video.duration, capturedAt };
+                    if (capturedAt - lastPosSaveRef.current > 5000) {
+                      lastPosSaveRef.current = capturedAt;
+                      flushStandalonePosition();
                     }
                   }
 

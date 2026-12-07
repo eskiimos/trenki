@@ -3,7 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import prisma from '@/lib/prisma';
 import { WorkoutStatus } from '@/generated/prisma';
 import { requireAuthUser } from '@/lib/coach/guards';
-import { isWorkoutCheckpoint } from '@/lib/training/workout-checkpoint';
+import { isWorkoutCheckpoint, checkpointCaptureDate } from '@/lib/training/workout-checkpoint';
+import { workoutActivitySince, workoutDayStart } from '@/lib/training/resume-day';
 
 /**
  * POST /api/training/update
@@ -28,7 +29,7 @@ export async function POST(request: NextRequest) {
     // Проверяем, что эта сессия принадлежит текущему пользователю
     const owner = await prisma.workoutSession.findUnique({
       where: { id: sessionId },
-      select: { userId: true },
+      select: { userId: true, status: true, coachId: true, assignment: { select: { id: true } } },
     });
     if (!owner || owner.userId !== auth.user.id) {
       return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
@@ -38,17 +39,67 @@ export async function POST(request: NextRequest) {
     if (action === 'start' && videoId) {
       const playbackId = body.trackPlayback === true ? randomUUID() : null;
       const startedAt = new Date();
+      const keepCoachProgress = Boolean(owner.coachId || owner.assignment);
+      const dayStart = keepCoachProgress ? null : workoutDayStart(startedAt, auth.user.timezone);
       const row = await prisma.$transaction(async (tx) => {
+        if (dayStart && owner.status === WorkoutStatus.IN_PROGRESS) {
+          const stale = { id: sessionId, status: WorkoutStatus.IN_PROGRESS, NOT: workoutActivitySince(dayStart) };
+          const expired = await tx.workoutSession.findFirst({
+            where: stale,
+            select: { videos: { orderBy: { order: 'asc' }, take: 1, select: { videoId: true } } },
+          });
+          if (expired) {
+            const first = expired.videos[0]?.videoId;
+            if (!first) return null;
+            if (first !== videoId) return { restartVideoId: first };
+            const reopened = await tx.workoutSession.updateMany({
+              where: stale,
+              data: { startedAt, currentVideoIndex: 0 },
+            });
+            if (reopened.count) {
+              // До финализации ИИ-сессии её модули ещё не зачислены в XP.
+              await tx.workoutSessionVideo.updateMany({
+                where: { sessionId },
+                data: {
+                  completed: false, skipped: false, skippedAt: null, startedAt: null, completedAt: null,
+                  watchedDuration: null, positionSavedAt: null, playbackId: null, positionSequence: 0, actualRPE: null,
+                },
+              });
+            }
+          }
+        }
+
         // A previous page may have left before its keepalive request arrived.
         const pending = body.pendingCheckpoint;
         if (playbackId && isWorkoutCheckpoint(pending)) {
+          const capturedAt = checkpointCaptureDate(pending, startedAt);
+          if (!dayStart || !capturedAt || capturedAt >= dayStart) {
+            await tx.workoutSessionVideo.updateMany({
+              where: {
+                sessionId, videoId, completed: false, skipped: false,
+                playbackId: pending.playbackId, positionSequence: { lt: pending.positionSequence },
+                session: { status: { in: [WorkoutStatus.PENDING, WorkoutStatus.IN_PROGRESS] } },
+                ...(dayStart && !capturedAt ? { startedAt: { gte: dayStart } } : {}),
+              },
+              data: {
+                watchedDuration: pending.watchedDuration,
+                positionSequence: pending.positionSequence,
+                positionSavedAt: capturedAt ?? startedAt,
+              },
+            });
+          }
+        }
+        if (dayStart) {
+          // The old timestamp stays in place until the previous day's checkpoint is cleared.
           await tx.workoutSessionVideo.updateMany({
             where: {
-              sessionId, videoId, completed: false, skipped: false,
-              playbackId: pending.playbackId, positionSequence: { lt: pending.positionSequence },
-              session: { status: { in: [WorkoutStatus.PENDING, WorkoutStatus.IN_PROGRESS] } },
+              sessionId, videoId, completed: false, skipped: false, watchedDuration: { not: null },
+              OR: [
+                { positionSavedAt: { lt: dayStart } },
+                { positionSavedAt: null, OR: [{ startedAt: null }, { startedAt: { lt: dayStart } }] },
+              ],
             },
-            data: { watchedDuration: pending.watchedDuration, positionSequence: pending.positionSequence },
+            data: { watchedDuration: null, positionSavedAt: null },
           });
         }
         const module = await tx.workoutSessionVideo.updateMany({
@@ -72,6 +123,7 @@ export async function POST(request: NextRequest) {
         });
       });
       if (!row) return NextResponse.json({ error: 'Модуль не найден' }, { status: 404 });
+      if ('restartVideoId' in row) return NextResponse.json({ restartVideoId: row.restartVideoId });
       const resumeAt = !row.completed && !row.skipped ? row.watchedDuration ?? 0 : 0;
 
       return NextResponse.json({
@@ -86,8 +138,15 @@ export async function POST(request: NextRequest) {
     if (action === 'complete' && videoId) {
 
       // Отмечаем видео как завершенное
+      const playbackId = typeof body.playbackId === 'string' ? body.playbackId : null;
       const updateResult = await prisma.workoutSessionVideo.updateMany({
-        where: { sessionId, videoId },
+        where: {
+          sessionId, videoId,
+          ...(playbackId ? {
+            playbackId,
+            session: { status: { in: [WorkoutStatus.PENDING, WorkoutStatus.IN_PROGRESS] } },
+          } : {}),
+        },
         data: {
           completed: true,
           completedAt: new Date(),
@@ -96,6 +155,10 @@ export async function POST(request: NextRequest) {
         },
       });
 
+
+      if (!updateResult.count) {
+        return NextResponse.json({ error: 'Модуль уже открыт в другом сеансе' }, { status: 409 });
+      }
 
       // Получаем текущую сессию
       const session = await prisma.workoutSession.findUnique({
@@ -233,6 +296,7 @@ export async function POST(request: NextRequest) {
         || ((playbackId !== undefined || positionSequence !== undefined) && !ordered)) {
         return NextResponse.json({ error: 'Некорректная позиция видео' }, { status: 400 });
       }
+      const receivedAt = new Date();
       await prisma.workoutSessionVideo.updateMany({
         where: {
           sessionId, videoId, completed: false, skipped: false,
@@ -241,7 +305,11 @@ export async function POST(request: NextRequest) {
             ? { playbackId, positionSequence: { lt: positionSequence } }
             : { playbackId: null, OR: [{ watchedDuration: null }, { watchedDuration: { lt: watchedDuration } }] }),
         },
-        data: { watchedDuration, ...(ordered ? { positionSequence } : {}) },
+        data: {
+          watchedDuration,
+          positionSavedAt: (ordered ? checkpointCaptureDate(body, receivedAt) : null) ?? receivedAt,
+          ...(ordered ? { positionSequence } : {}),
+        },
       });
 
       return NextResponse.json({

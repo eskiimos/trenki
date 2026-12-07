@@ -1,5 +1,9 @@
 'use client';
 
+import ReceiptEmailField from '@/components/ReceiptEmailField';
+import { parseReceiptEmail } from '@/lib/payments/receipt';
+import type { ReceiptEmailMode } from '@/lib/payments/receipt-contact';
+
 import { useEffect, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useSubscription } from '@/hooks/useSubscription';
@@ -33,6 +37,8 @@ export default function SubscriptionModal() {
   const [promoError, setPromoError] = useState<string | null>(null);
   const [promoApplied, setPromoApplied] = useState<string | null>(null);
   const [paying, setPaying] = useState(false);
+  const [receiptEmail, setReceiptEmail] = useState('');
+  const [needsReceiptEmail, setNeedsReceiptEmail] = useState(false);
   const [payError, setPayError] = useState<string | null>(null);
   const { referralCode } = useSubscription();
   const pricing = useSubscriptionPricing();
@@ -45,6 +51,7 @@ export default function SubscriptionModal() {
     isIntro: boolean;
     introPaymentsLeft: number;
     basePriceRub: number;
+    receiptEmailMode?: ReceiptEmailMode;
     quarter?: { enabled: boolean; priceRub: number; perMonthRub: number; savingsRub: number };
   } | null>(null);
   // Тариф: месяц или «3 месяца» (п.12 «Середина сентября»; квартал включает админ)
@@ -76,6 +83,9 @@ export default function SubscriptionModal() {
       setMe(null);
       setMeError(false);
       setPlan('month');
+      setReceiptEmail('');
+      setNeedsReceiptEmail(false);
+      setPayError(null);
       loadMyPricing();
     }
   }, [open]);
@@ -111,21 +121,27 @@ export default function SubscriptionModal() {
     }
   };
 
+  const showReceiptEmail = needsReceiptEmail || me?.receiptEmailMode === 'manual';
   const handleSubscribe = async () => {
     if (paying) return;
+    if (showReceiptEmail && !parseReceiptEmail(receiptEmail)) {
+      setPayError('Введи действующий email для чека');
+      return;
+    }
     setPaying(true);
     setPayError(null);
     try {
       const res = await fetch('/api/payments/init', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ plan: quarter.enabled ? plan : 'month' }),
+        body: JSON.stringify({ plan: quarter.enabled ? plan : 'month', receiptEmail: showReceiptEmail ? receiptEmail : undefined }),
       });
       const data = await res.json().catch(() => ({}));
       if (res.ok && data.paymentURL) {
         window.location.href = data.paymentURL; // редирект на оплату T-Bank
         return;
       }
+      if (data?.code === 'RECEIPT_EMAIL_REQUIRED') setNeedsReceiptEmail(true);
       setPayError(data?.error || 'Не удалось перейти к оплате');
     } catch {
       setPayError('Сетевая ошибка');
@@ -431,6 +447,11 @@ export default function SubscriptionModal() {
         )}
 
         {/* Оформить → T-Bank Init → редирект на оплату */}
+        {showReceiptEmail ? (
+          <ReceiptEmailField value={receiptEmail} onChange={setReceiptEmail} />
+        ) : me?.receiptEmailMode === 'account' ? (
+          <p className="mt-3 text-xs text-muted">Чек придёт на email из профиля</p>
+        ) : null}
         <button
           onClick={handleSubscribe}
           disabled={paying || (me === null && !meError)}

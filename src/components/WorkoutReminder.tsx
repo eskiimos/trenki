@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { X } from 'lucide-react';
+import { useDailyWorkout } from '@/hooks/useDailyWorkout';
 import { registerBanner, BANNER_PRIORITY } from '@/lib/bottom-banner-registry';
 
 interface WorkoutData {
@@ -33,53 +34,22 @@ const todayKey = () => {
 
 export default function WorkoutReminder() {
   const router = useRouter();
-  const [workout, setWorkout] = useState<WorkoutData | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+  const { workout, loading } = useDailyWorkout<WorkoutData>('today');
+  const [dismissedDay, setDismissedDay] = useState<string | null>(null);
 
   useEffect(() => {
-    // Уже скрыли сегодня — ничего не показываем (и не дёргаем API).
-    try {
-      if (localStorage.getItem(DISMISS_KEY) === todayKey()) {
-        setIsLoading(false);
-        return;
-      }
-    } catch {
-      // localStorage недоступен — просто покажем напоминание как обычно.
-    }
-
-    const fetchCurrentWorkout = async () => {
-      try {
-        // scope=today: только сегодняшняя тренировка (брошенная вчера больше не
-        // всплывает — правка «Середина сентября», п.5) и без записей в БД.
-        const response = await fetch('/api/training/current?scope=today');
-        if (response.status === 401) {
-          setIsLoading(false);
-          return;
-        }
-        const data = await response.json();
-
-        if (data.workout) {
-          setWorkout(data.workout);
-        }
-      } catch (error) {
-        console.error('Ошибка загрузки тренировки:', error);
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
-    fetchCurrentWorkout();
+    try { setDismissedDay(localStorage.getItem(DISMISS_KEY)); } catch { /* storage unavailable */ }
   }, []);
 
   // Пока напоминание видимо — регистрируем его как активный нижний баннер,
   // чтобы менее важные (install) не налезали снизу.
-  const visible = !isLoading && !!workout;
+  const visible = !loading && !!workout && dismissedDay !== todayKey();
   useEffect(() => {
     if (!visible) return;
     return registerBanner('workout-reminder', BANNER_PRIORITY.workoutReminder);
   }, [visible]);
 
-  if (isLoading || !workout) return null;
+  if (!visible || !workout) return null;
 
   const isStarted = workout.status === 'IN_PROGRESS';
 
@@ -89,7 +59,7 @@ export default function WorkoutReminder() {
     } catch {
       // не критично — просто скроем на эту сессию страницы
     }
-    setWorkout(null);
+    setDismissedDay(todayKey());
   };
 
   return (

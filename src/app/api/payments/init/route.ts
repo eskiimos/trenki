@@ -5,7 +5,8 @@ import { requireAuthUser } from '@/lib/coach/guards';
 import { getTbankConfigFor, initPayment } from '@/lib/payments/tbank';
 import { getPaymentsMode, getReceiptSettings } from '@/lib/settings';
 import { resolveUserPricing } from '@/lib/payments/user-pricing';
-import { buildReceipt } from '@/lib/payments/receipt';
+import { buildReceipt, parseReceiptEmail } from '@/lib/payments/receipt';
+import { receiptContact } from '@/lib/payments/receipt-contact';
 import { PLAN_PERIOD_DAYS, parsePlan } from '@/lib/subscription-plan';
 import { rateLimit } from '@/lib/coach/rate-limit';
 import { logger } from '@/lib/logger';
@@ -30,7 +31,7 @@ export async function POST(request: NextRequest) {
   // премиум через существующий вебхук уйдёт ребёнку (grant.ts выдаёт по
   // payment.userId). Платит и получает чек (54-ФЗ) текущий юзер — родитель.
   // Без childId (body может отсутствовать вовсе) — самооплата, как раньше.
-  const body = (await request.json().catch(() => null)) as { childId?: unknown; plan?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { childId?: unknown; plan?: unknown; receiptEmail?: unknown } | null;
   const childId =
     body && typeof body.childId === 'string' && body.childId ? body.childId : null;
   // Тариф: месяц (по умолчанию — старые клиенты шлют пустое тело) или квартал
@@ -62,6 +63,16 @@ export async function POST(request: NextRequest) {
   if (paymentsMode === 'test') {
     // Видно в логах, что деньги не настоящие
     logger.warn('payment init in TEST mode', { userId: user.id, terminalKey: config.terminalKey });
+  }
+
+  const receiptSettings = await getReceiptSettings(paymentsMode);
+  const contact = await receiptContact(user, receiptSettings.enabled, Boolean(childId));
+  const receiptEmail = contact.mode === 'manual' ? parseReceiptEmail(body?.receiptEmail) : contact.email;
+  if (contact.mode === 'manual' && !receiptEmail) {
+    return NextResponse.json(
+      { code: 'RECEIPT_EMAIL_REQUIRED', error: 'Введи действующий email для чека' },
+      { status: 400 },
+    );
   }
 
   // Гигиена: массовое создание платёжных ссылок — единственный способ фармить
@@ -100,25 +111,18 @@ export async function POST(request: NextRequest) {
   // Чек 54-ФЗ. Включается в админке — только когда подключена облачная касса и
   // подтверждена система налогообложения. Пока выключен, платёж идёт без чека
   // (как и раньше), чтобы неверные реквизиты не ломали оплату.
-  const receiptSettings = await getReceiptSettings(paymentsMode);
   let receipt: Record<string, unknown> | undefined;
   if (receiptSettings.enabled) {
     const built = buildReceipt({
       amountKopecks,
-      email: user.email, // чек всегда ПЛАТЕЛЬЩИКУ — при оплате за ребёнка тоже
-
+      email: receiptEmail,
       name: `Доступ к сервису «Треньки», ${periodDays} дней`,
       taxation: receiptSettings.taxation,
       vat: receiptSettings.vat,
     });
     if (!built) {
-      // Чек включён, но собрать его нельзя (нет email у покупателя). Платить без
-      // чека нельзя — это нарушение 54-ФЗ, поэтому честно останавливаемся.
-      logger.error('receipt build failed', { userId: user.id, hasEmail: Boolean(user.email) });
-      return NextResponse.json(
-        { error: 'Для оплаты нужен email в профиле — на него придёт чек' },
-        { status: 400 },
-      );
+      logger.error('receipt build failed', { userId: user.id });
+      return NextResponse.json({ error: 'Не удалось подготовить чек для оплаты' }, { status: 500 });
     }
     receipt = built as unknown as Record<string, unknown>;
   }
@@ -136,7 +140,8 @@ export async function POST(request: NextRequest) {
       kind: 'init',
       isRecurrentInit: false,
       isTest: paymentsMode === 'test',
-      payerId: user.id, // чек продажи ушёл плательщику — чек возврата уйдёт ему же
+      payerId: user.id,
+      receiptEmail,
       periodDays, // по нему вебхук выдаст срок, а возврат — отнимет
     },
   });
