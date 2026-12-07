@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { prisma } from '@/lib/prisma';
 import { getSessionFromRequest, verifySession, SESSION_COOKIE_NAME } from '@/lib/session';
 import { ADMIN_COOKIE_NAME } from '@/lib/admin-cookie';
+import { adminApiPermission, canAccessAdmin, hasAdminPermissions, type AdminAccess } from '@/lib/admin-permissions';
 
 const SESSION_TOKEN_BYTES = 32;
 const SESSION_DURATION_MS = 1000 * 60 * 60 * 24 * 7; // 7 дней
@@ -70,61 +71,44 @@ export async function cleanupExpiredAdminSessions(): Promise<void> {
   });
 }
 
-/**
- * Принимает либо валидную admin-сессию (login+password), либо обычного user'а
- * с флагом isAdmin=true. Используется в /api/admin/*.
- */
+const FULL_ACCESS: AdminAccess = { isAdmin: true, adminPermissions: [] };
+
+async function getAccountAdminAccess(userId: string): Promise<AdminAccess | null> {
+  const access = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { isAdmin: true, adminPermissions: true },
+  });
+  return hasAdminPermissions(access) ? access : null;
+}
+
+/** Проверяет право на конкретный API. Маршруты без делегируемого права требуют полный доступ. */
 export async function requireAdminAsync(request: NextRequest): Promise<NextResponse | null> {
-  const adminToken = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
-  if (adminToken && (await validateAdminSessionToken(adminToken))) {
-    return null;
-  }
+  try {
+    const adminToken = request.cookies.get(ADMIN_COOKIE_NAME)?.value;
+    if (await validateAdminSessionToken(adminToken)) return null;
 
-  const session = await getSessionFromRequest(request);
-  if (session?.uid) {
-    try {
-      const user = await prisma.user.findUnique({
-        where: { id: session.uid },
-        select: { isAdmin: true },
-      });
-      if (user?.isAdmin) return null;
-    } catch (err) {
-      console.error('requireAdminAsync: prisma error', err);
-    }
+    const session = await getSessionFromRequest(request);
+    const access = session?.uid ? await getAccountAdminAccess(session.uid) : null;
+    if (canAccessAdmin(access, adminApiPermission(request.nextUrl.pathname))) return null;
+    if (access) return NextResponse.json({ error: 'Доступ к разделу не выдан' }, { status: 403 });
+  } catch (error) {
+    console.error('requireAdminAsync: failed to verify access', error);
   }
-
   return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 }
 
-/**
- * Версия requireAdminAsync для server components (layout/page).
- * Читает cookies() из next/headers и валидирует admin_token или user.isAdmin.
- * Возвращает true если у текущего запроса есть права админа.
- */
-export async function hasAdminAccessRSC(): Promise<boolean> {
-  const cookieStore = await cookies();
-  const adminToken = cookieStore.get(ADMIN_COOKIE_NAME)?.value;
-  if (adminToken && (await validateAdminSessionToken(adminToken))) {
-    return true;
-  }
+export async function getAdminAccessRSC(): Promise<AdminAccess | null> {
+  try {
+    const cookieStore = await cookies();
+    if (await validateAdminSessionToken(cookieStore.get(ADMIN_COOKIE_NAME)?.value)) return FULL_ACCESS;
 
-  const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
-  if (sessionToken) {
-    const session = await verifySession(sessionToken);
-    if (session?.uid) {
-      try {
-        const user = await prisma.user.findUnique({
-          where: { id: session.uid },
-          select: { isAdmin: true },
-        });
-        if (user?.isAdmin) return true;
-      } catch (err) {
-        console.error('hasAdminAccessRSC: prisma error', err);
-      }
-    }
+    const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+    const session = sessionToken ? await verifySession(sessionToken) : null;
+    return session?.uid ? await getAccountAdminAccess(session.uid) : null;
+  } catch (error) {
+    console.error('getAdminAccessRSC: failed to verify access', error);
+    return null;
   }
-
-  return false;
 }
 
 /**

@@ -1,6 +1,8 @@
 
 'use client';
 
+import { useDailyWorkout } from '@/hooks/useDailyWorkout';
+
 import { positionShort } from '@/lib/positions';
 import Image from 'next/image';
 import Link from 'next/link';
@@ -994,17 +996,8 @@ const TrainingsSection = () => {
     // Состояние цикла определяет действие кнопки на главной.
     const [cycleChecked, setCycleChecked] = useState(false);
     const { paywalled, freeLessonVideoId } = useSubscription();
-    const [activeQuickId, setActiveQuickId] = useState<string | null>(null);
-    useEffect(() => {
-        const controller = new AbortController();
-        fetch('/api/training/current?scope=quick', { cache: 'no-store', signal: controller.signal })
-            .then((res) => res.ok ? res.json() : null)
-            .then((data) => {
-                if (!controller.signal.aborted) setActiveQuickId(data?.workout?.id ?? null);
-            })
-            .catch(() => {});
-        return () => controller.abort();
-    }, []);
+    const { workout: activeQuick } = useDailyWorkout<{ id: string }>('quick');
+    const activeQuickId = activeQuick?.id ?? null;
 
     // Одна ситуативная кнопка (п.10 «Середина сентября»): есть активные задания
     // (от тренера; позже и от родителя) — «Мои задания», иначе ИИ-тренер. Он

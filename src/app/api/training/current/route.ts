@@ -5,6 +5,7 @@ import { requireAuthUser } from '@/lib/coach/guards';
 import { macrocycleWeekLabel, storedDayPlans } from '@/lib/microcycle/stored-plan';
 import { resolveVideoUrl } from '@/lib/s3';
 import { pickTodayReminder } from '@/lib/training/today-reminder';
+import { hasWorkoutActivitySince, nextWorkoutDayStart, workoutActivitySince, workoutDayStart } from '@/lib/training/resume-day';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -16,6 +17,7 @@ const WORKOUT_INCLUDE = {
     orderBy: { order: 'asc' as const },
   },
   microcycleDay: { include: { microcycle: { include: { days: true } } } },
+  assignment: { select: { id: true } },
 };
 
 /**
@@ -47,38 +49,26 @@ async function findTodayCycleSessionId(userId: string): Promise<string | null> {
   return todays?.workoutSessionId ?? null;
 }
 
-/**
- * Режим напоминания на главной (?scope=today): только сегодняшняя тренировка
- * (см. src/lib/training/today-reminder.ts) и НИКАКИХ записей в БД — раньше
- * каждый заход на главную гасил в SKIPPED все старые сессии, включая сессии
- * заданий тренера.
- */
-async function findTodayReminderSessionId(userId: string, tz: string | null): Promise<string | null> {
-  const now = new Date();
-  // С запасом на таймзоны: «сегодня» пользователя целиком внутри последних 48 ч.
-  const since = new Date(now.getTime() - 2 * DAY_MS);
-  const [inProgress, pending, todayCycleSessionId] = await Promise.all([
+/** Напоминание на главной показывает только сегодняшние занятия. */
+async function findTodayReminderSessionId(userId: string, now: Date, dayStart: Date, tz: string | null) {
+  const started = await prisma.workoutSession.findFirst({
+    where: { userId, status: WorkoutStatus.IN_PROGRESS, ...workoutActivitySince(dayStart) },
+    select: { id: true },
+    orderBy: [{ updatedAt: 'desc' }, { startedAt: 'desc' }],
+  });
+  if (started) return started.id;
+
+  const [pending, todayCycleSessionId] = await Promise.all([
     prisma.workoutSession.findMany({
-      where: {
-        userId,
-        status: WorkoutStatus.IN_PROGRESS,
-        OR: [{ startedAt: { gte: since } }, { startedAt: null, createdAt: { gte: since } }],
-      },
-      select: { id: true, startedAt: true, createdAt: true },
-      orderBy: { startedAt: 'desc' },
-      take: 10,
-    }),
-    prisma.workoutSession.findMany({
-      where: { userId, status: WorkoutStatus.PENDING, createdAt: { gte: since } },
+      where: { userId, status: WorkoutStatus.PENDING, createdAt: { gte: dayStart } },
       select: { id: true, createdAt: true, microcycleDay: { select: { id: true } } },
       orderBy: { createdAt: 'desc' },
-      take: 20,
     }),
     findTodayCycleSessionId(userId),
   ]);
   return pickTodayReminder(
     {
-      inProgress,
+      inProgress: [],
       todayCycleSessionId,
       pending: pending.map((s) => ({ id: s.id, createdAt: s.createdAt, isCycleDay: !!s.microcycleDay })),
     },
@@ -101,6 +91,10 @@ export async function GET(request: NextRequest) {
 
     const workoutId = request.nextUrl.searchParams.get('workoutId');
     const scope = request.nextUrl.searchParams.get('scope');
+    const now = new Date();
+    const timezone = auth.user.timezone || 'Europe/Moscow';
+    const dayStart = workoutDayStart(now, timezone);
+    const refreshAt = scope === 'quick' || scope === 'today' ? nextWorkoutDayStart(now, timezone) : undefined;
 
     if (!workoutId && scope === 'quick') {
       const workout = await prisma.workoutSession.findFirst({
@@ -111,11 +105,12 @@ export async function GET(request: NextRequest) {
           assignment: { is: null },
           microcycleDay: { is: null },
           synthetic: false,
+          ...workoutActivitySince(dayStart),
         },
         orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         select: { id: true },
       });
-      return NextResponse.json({ workout });
+      return NextResponse.json({ workout, refreshAt });
     }
 
     let workout = workoutId
@@ -128,7 +123,7 @@ export async function GET(request: NextRequest) {
     }
 
     if (!workout && !workoutId && scope === 'today') {
-      const id = await findTodayReminderSessionId(userId, auth.user.timezone || 'Europe/Moscow');
+      const id = await findTodayReminderSessionId(userId, now, dayStart, timezone);
       workout = id ? await prisma.workoutSession.findUnique({ where: { id }, include: WORKOUT_INCLUDE }) : null;
     } else if (!workout) {
       // Фолбэк без workoutId. Раньше брали просто «самую свежую висящую»
@@ -143,31 +138,28 @@ export async function GET(request: NextRequest) {
       const include = WORKOUT_INCLUDE;
 
       workout = await prisma.workoutSession.findFirst({
-        where: { userId, status: WorkoutStatus.IN_PROGRESS },
+        where: { userId, status: WorkoutStatus.IN_PROGRESS, ...workoutActivitySince(dayStart) },
         include,
         orderBy: { startedAt: 'desc' },
       });
 
       if (!workout) {
         const freshest = await prisma.workoutSession.findFirst({
-          where: { userId, status: WorkoutStatus.PENDING },
+          where: { userId, status: WorkoutStatus.PENDING, createdAt: { gte: dayStart } },
           include,
           orderBy: { createdAt: 'desc' },
         });
         workout = freshest;
 
-        if (freshest?.microcycleDay) {
+        if (!freshest || freshest.microcycleDay) {
           const todaysId = await findTodayCycleSessionId(userId);
-          if (todaysId && todaysId !== freshest.id) {
-            workout =
-              (await prisma.workoutSession.findUnique({ where: { id: todaysId }, include })) ?? freshest;
-          }
+          workout = todaysId ? await prisma.workoutSession.findUnique({ where: { id: todaysId }, include }) : null;
         }
       }
     }
 
     if (!workout) {
-      return NextResponse.json({ workout: null });
+      return NextResponse.json({ workout: null, refreshAt });
     }
 
     let trainingGoal: string | null = null;
@@ -188,18 +180,23 @@ export async function GET(request: NextRequest) {
     }
 
     const totalVideos = workout.totalVideos;
-    const completedVideos = workout.videos.filter((v) => v.completed).length;
+    const retainBetweenDays = Boolean(workout.coachId || workout.assignment);
+    const isInProgress = workout.status === WorkoutStatus.IN_PROGRESS;
+    const restartRequired = isInProgress && !retainBetweenDays && !hasWorkoutActivitySince(workout, dayStart);
+    const completedVideos = restartRequired ? 0 : workout.videos.filter((v) => v.completed).length;
     const progress = totalVideos > 0 ? (completedVideos / totalVideos) * 100 : 0;
 
     return NextResponse.json({
       success: true,
+      refreshAt,
       workout: {
         id: workout.id,
         status: workout.status,
         targetDuration: workout.targetDuration,
         targetRPE: workout.targetRPE,
         loadDirection: workout.loadDirection,
-        currentVideoIndex: workout.currentVideoIndex,
+        currentVideoIndex: restartRequired ? 0 : workout.currentVideoIndex,
+        canResume: isInProgress && !restartRequired,
         totalVideos: workout.totalVideos,
         progress: Math.round(progress),
         startedAt: workout.startedAt,
@@ -227,11 +224,13 @@ export async function GET(request: NextRequest) {
             lastName: wsVideo.video.trainer.lastName,
           },
           order: wsVideo.order,
-          completed: wsVideo.completed,
-          skipped: wsVideo.skipped,
-          startedAt: wsVideo.startedAt,
-          completedAt: wsVideo.completedAt,
-          watchedDuration: wsVideo.watchedDuration,
+          completed: !restartRequired && wsVideo.completed,
+          skipped: !restartRequired && wsVideo.skipped,
+          startedAt: restartRequired ? null : wsVideo.startedAt,
+          completedAt: restartRequired ? null : wsVideo.completedAt,
+          watchedDuration: !restartRequired && (
+            retainBetweenDays || (wsVideo.positionSavedAt ?? wsVideo.startedAt ?? new Date(0)) >= dayStart
+          ) ? wsVideo.watchedDuration : null,
         }))),
       },
     });

@@ -67,16 +67,16 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ orderI
   }
 
   // Чек возврата — по флагу чеков той же кассы, только если деньги двигались.
-  // Email — плательщика (payerId), фолбэк на получателя для старых заказов.
+  // Используем адрес из чека продажи, со старым фолбэком для заказов без сохранённого адреса.
   const receiptSettings = await getReceiptSettings(mode);
   let receipt: Record<string, unknown> | undefined;
   if (receiptSettings.enabled && moneyMoved) {
-    const payer = payment.payerId
+    const payer = !payment.receiptEmail && payment.payerId
       ? await prisma.user.findUnique({ where: { id: payment.payerId }, select: { email: true } })
       : null;
     const built = buildReceipt({
       amountKopecks: payment.amountKopecks,
-      email: payer?.email ?? payment.user.email,
+      email: payment.receiptEmail ?? payer?.email ?? payment.user.email,
       // Позиция чека возврата — как в чеке продажи (срок заказа: 30 или 90 дней)
       name: `Доступ к сервису «Треньки», ${normalizePeriodDays(payment.periodDays)} дней`,
       taxation: receiptSettings.taxation,

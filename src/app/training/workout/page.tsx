@@ -47,6 +47,7 @@ interface Workout {
   loadDirection: string;
   progress?: number;
   currentVideoIndex?: number;
+  canResume?: boolean;
   totalVideos?: number;
   startedAt?: string | null;
   createdAt: string;
@@ -442,7 +443,10 @@ export default function WorkoutPage() {
         const errorData = await response.json();
         console.error('❌ Error response:', errorData);
         
-        if (errorData.limitReached) {
+        if (errorData.code === 'WORKOUT_EXPIRED') {
+          await loadWorkout();
+          setToast({ message: errorData.error, type: 'warning' });
+        } else if (errorData.limitReached) {
           setToast({
             message: errorData.error || 'Достигнут дневной лимит тренировок. Приходи завтра!',
             type: 'warning'
@@ -1300,7 +1304,7 @@ export default function WorkoutPage() {
         >
           {allCompleted
             ? 'Завершить тренировку'
-            : workout.status === 'IN_PROGRESS' || workout.modules.some(m => m.completed)
+            : workout.canResume ?? (workout.status === 'IN_PROGRESS' || workout.modules.some(m => m.completed))
               ? 'Продолжить тренировку'
               : 'Начать тренировку'}
         </button>

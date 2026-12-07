@@ -202,7 +202,7 @@ export async function POST(request: NextRequest) {
     // дедлайн доступа, в том числе для сессий, полученных переключением.
     const lgn = Math.floor(Date.now() / 1000);
     // Срок сессии одинаковый для всех, включая админов (решение владельца).
-    // ВАЖНО знать про остаточный риск: requireAdminAsync/hasAdminAccessRSC
+    // ВАЖНО знать про остаточный риск: requireAdminAsync/getAdminAccessRSC
     // пускают в админку не только по отзываемому admin_token, но и по обычной
     // сессии с user.isAdmin. Сессия — stateless JWT без серверного отзыва,
     // значит забытая на чужом устройстве админская сессия открывает админку до

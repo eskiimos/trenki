@@ -13,6 +13,7 @@ import { tempoMultiplierToday, XP_PER_COMPLETED_WORKOUT, XP_PER_COMPLETED_MODULE
 import { sendFirstWorkoutEmail } from '@/lib/email-campaigns';
 import { logger } from '@/lib/logger';
 import { settleParentTasks } from '@/lib/parent-tasks-server';
+import { hasWorkoutActivitySince, workoutDayStart } from '@/lib/training/resume-day';
 
 /**
  * POST /api/training/complete
@@ -36,6 +37,7 @@ export async function POST(request: NextRequest) {
     const session = await prisma.workoutSession.findUnique({
       where: { id: sessionId },
       include: {
+        assignment: { select: { id: true } },
         microcycleDay: true, // непустой → это тренировка из недельного цикла
         videos: {
           include: {
@@ -92,6 +94,11 @@ export async function POST(request: NextRequest) {
     if (session.status === WorkoutStatus.COMPLETED || session.status === WorkoutStatus.PARTIAL) {
       await closeLinkedCycleDay(session.completedAt ?? new Date());
       return NextResponse.json({ success: true, alreadyCompleted: true });
+    }
+
+    if (session.status === WorkoutStatus.IN_PROGRESS && !session.coachId && !session.assignment
+      && !hasWorkoutActivitySince(session, workoutDayStart(new Date(), auth.user.timezone))) {
+      return NextResponse.json({ code: 'WORKOUT_EXPIRED', error: 'Начни тренировку заново' }, { status: 409 });
     }
 
     // Досрочный финиш (earlyFinish): засчитываем только пройденные модули, без
@@ -228,13 +235,21 @@ export async function POST(request: NextRequest) {
     const captured = await prisma.workoutSession.updateMany({
       where: {
         id: sessionId,
+        startedAt: session.startedAt,
         status: { notIn: [WorkoutStatus.COMPLETED, WorkoutStatus.PARTIAL] },
       },
       data: { status: targetStatus, completedAt: finishedAt },
     });
     if (captured.count === 0) {
-      await closeLinkedCycleDay(new Date());
-      return NextResponse.json({ success: true, alreadyCompleted: true });
+      const current = await prisma.workoutSession.findUnique({
+        where: { id: sessionId },
+        select: { status: true, completedAt: true },
+      });
+      if (current?.status === WorkoutStatus.COMPLETED || current?.status === WorkoutStatus.PARTIAL) {
+        await closeLinkedCycleDay(current.completedAt ?? new Date());
+        return NextResponse.json({ success: true, alreadyCompleted: true });
+      }
+      return NextResponse.json({ code: 'WORKOUT_EXPIRED', error: 'Открой тренировку заново' }, { status: 409 });
     }
 
     // C-4: замена циклового дня → закрываем день СЕЙЧАС, по факту выполненной

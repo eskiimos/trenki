@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAuthUser } from '@/lib/coach/guards';
 import { resolveUserPricing } from '@/lib/payments/user-pricing';
+import { receiptContact } from '@/lib/payments/receipt-contact';
+import { getPaymentsMode, getReceiptSettings } from '@/lib/settings';
 
 /**
  * GET /api/subscription/pricing/me[?childId=...] — персональная цена подписки
@@ -30,6 +32,10 @@ export async function GET(request: NextRequest) {
     targetId = childId;
   }
 
-  const pricing = await resolveUserPricing(targetId);
-  return NextResponse.json(pricing);
+  const [pricing, receiptSettings] = await Promise.all([
+    resolveUserPricing(targetId),
+    getPaymentsMode().then(getReceiptSettings),
+  ]);
+  const { mode: receiptEmailMode } = await receiptContact(auth.user, receiptSettings.enabled, Boolean(childId));
+  return NextResponse.json({ ...pricing, receiptEmailMode });
 }

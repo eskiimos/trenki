@@ -23,6 +23,14 @@ export type Vat = (typeof VAT_VALUES)[number];
 export const TAXATION_DEFAULT: Taxation = 'usn_income';
 export const VAT_DEFAULT: Vat = 'none'; // на УСН НДС не начисляется
 
+export const RECEIPT_EMAIL_MAX_LENGTH = 64;
+
+export function parseReceiptEmail(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const email = value.trim();
+  return email.length <= RECEIPT_EMAIL_MAX_LENGTH && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ? email : null;
+}
+
 /** Наименование позиции ограничено 128 символами (требование ФФД). */
 const MAX_NAME_LEN = 128;
 

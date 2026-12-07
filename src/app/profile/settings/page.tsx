@@ -87,6 +87,7 @@ export default function ProfileSettingsPage() {
   const canManageCycle = role === 'ATHLETE' && hasProfile;
 
   const [isAdmin, setIsAdmin] = useState(false);
+  const [hasAdminAccess, setHasAdminAccess] = useState(false);
   // Членство берём из атлетского /api/teams/my: /api/teams — тренерский
   // (requireCoach + команды, СОЗДАННЫЕ тренером), атлету он всегда отдавал 403.
   const [team, setTeam] = useState<{ id: string; name: string } | null>(null);
@@ -123,7 +124,9 @@ export default function ProfileSettingsPage() {
     fetch('/api/user/is-admin')
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
-        if (!cancelled) setIsAdmin(d?.isAdmin === true);
+        if (cancelled) return;
+        setIsAdmin(d?.isAdmin === true);
+        setHasAdminAccess(d?.hasAdminAccess === true);
       })
       .catch(() => {});
 
@@ -389,23 +392,25 @@ export default function ProfileSettingsPage() {
         </section>
 
         {/* ─── Администратор ─── */}
-        {isAdmin && (
+        {hasAdminAccess && (
           <SettingsGroup title="Администратор">
             <ActionRow
               icon={LayoutDashboard}
               label="Панель администратора"
               onClick={() => router.push('/admin')}
             />
-            <ActionRow
-              icon={Compass}
-              label="Тур по приложению"
-              hint="Пройти онбординг заново — начнётся с главной"
-              onClick={() => {
-                router.push('/');
-                // даём главной смонтироваться, затем стартуем тур
-                setTimeout(() => startTour(), 400);
-              }}
-            />
+            {isAdmin && (
+              <ActionRow
+                icon={Compass}
+                label="Тур по приложению"
+                hint="Пройти онбординг заново — начнётся с главной"
+                onClick={() => {
+                  router.push('/');
+                  // даём главной смонтироваться, затем стартуем тур
+                  setTimeout(() => startTour(), 400);
+                }}
+              />
+            )}
           </SettingsGroup>
         )}
 
