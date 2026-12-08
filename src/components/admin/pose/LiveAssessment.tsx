@@ -21,6 +21,7 @@ import { advanceReadiness, checkAssessmentReadiness, checkFullBodyReadiness, ini
 import { containRect, drawSkeleton } from './draw';
 import { loadAssessmentReference } from './reference-client';
 import { usePoseCamera } from './usePoseCamera';
+import { useTrainingRecovery } from './useTrainingRecovery';
 import { useAssessmentAudio } from './useAssessmentAudio';
 
 type LoadedReference = Awaited<ReturnType<typeof loadAssessmentReference>>;
@@ -49,6 +50,7 @@ function clearPlayTimeout(preparation: Preparation | null) {
 
 export default function LiveAssessment({ videoId }: { videoId: string }) {
   const audio = useAssessmentAudio();
+  const { recovering, cancelRecovery, waitForRecovery, recovered } = useTrainingRecovery();
   const [loaded, setLoaded] = useState<LoadedReference | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -114,6 +116,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     feedbackRef.current = null; setFeedback(null); setTempo(null); setAdjustmentMs(0); clockRef.current = null;
   }, []);
   const pause = useCallback((preserveRepeat = false) => {
+    cancelRecovery();
     if (!preserveRepeat) { resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); naturalEndRef.current = false; }
     playbackIdRef.current++; captureRevisionRef.current++;
     const preparation = preparationRef.current;
@@ -127,7 +130,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     clearTracking();
     if (phaseRef.current === 'running') changePhase('paused');
     else if (phaseRef.current === 'preparing') changePhase(preparation?.returnPhase ?? 'ready');
-  }, [changePhase, clearTracking]);
+  }, [cancelRecovery, changePhase, clearTracking]);
   const resetScore = useCallback(() => {
     resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); naturalEndRef.current = false;
     accumulatorRef.current = createAssessmentAccumulator();
@@ -163,25 +166,39 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         if (next.ready && !preparation.manualOnly) void playPrepared(video, preparation);
         return;
       }
-      if (!prepared || !video || phaseRef.current !== 'running' || !capture.running || bufferingRef.current || video.paused || video.seeking || video.readyState < 3) {
-        clearTracking();
-        return;
-      }
+      if (!prepared || !video || video.seeking || video.ended) return;
       // The playback clock is sampled when the camera image is captured,
       // before asynchronous Worker processing or a seek/pause can change it.
       const mediaMs = capture.mediaMs;
       const segment = trackedSegmentAt(mediaMs);
       if (!segment) return;
+      const settings = segment.assessment ?? assessmentPreset();
+      if (phaseRef.current === 'paused' && video.paused) {
+        if (recovered(frame, capturedAtMs, settings, sideMode)) {
+          const playbackId = ++playbackIdRef.current;
+          markBuffering(false);
+          changePhase('running');
+          setMessage(null);
+          void video.play().catch(() => {
+            if (playbackIdRef.current !== playbackId) return;
+            pause();
+            setMessage('Нажмите «Продолжить», чтобы запустить видео.');
+          });
+        }
+        return;
+      }
+      if (phaseRef.current !== 'running' || !capture.running || bufferingRef.current || video.paused || video.readyState < 3) return;
       const frameIndex = frameIndexAt(loaded!.doc!.frames, mediaMs);
       const referenceFrame = loaded!.doc!.frames[frameIndex];
       const guard = evaluateTrainingGuard(guardRef.current, {
-        cameraFrame: frame, referenceFrame, settings: segment.assessment ?? assessmentPreset(), timestampMs: capturedAtMs,
+        cameraFrame: frame, referenceFrame, settings, timestampMs: capturedAtMs,
         mediaMs, playbackRate: capture.rate, sideMode, enabled: true, signature: JSON.stringify(segment),
       });
       if (guard.reason) {
         pause(); clearReadiness();
-        setMessage(guard.reason === 'missing' ? 'Пауза: спортсмен вышел из кадра или нужные суставы не видны. Вернитесь в кадр и нажмите «Продолжить».'
-          : 'Пауза на передышку: больше 5 секунд без движения. Для продолжения нажмите «Продолжить».');
+        waitForRecovery(guard.reason, frame);
+        setMessage(guard.reason === 'missing' ? 'Вернитесь в кадр. Видео продолжится само.'
+          : 'Пауза на передышку. Видео продолжится, когда вы снова начнёте двигаться.');
         return;
       }
       const previousProfile = temporalRef.current.signature;
@@ -204,6 +221,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     },
     onUnavailable: (reason) => {
       if (reason === 'stale' || reason === 'restarting') {
+        if (recovering && phaseRef.current === 'paused') return;
         if (phaseRef.current === 'preparing') {
           captureRevisionRef.current++;
           const next = { ...initialReadiness(), message: 'Жду свежий кадр с камеры.' };
@@ -211,9 +229,13 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
           setReadiness(next);
           return;
         }
-        // Unscored playback can keep going. The first working frame will
-        // enter preparation and require fresh camera observations.
-        if (phaseRef.current === 'running' && !trackedBeforeRef.current) return;
+        // Dropped camera frames cannot establish that the athlete left the frame.
+        if (phaseRef.current === 'running') {
+          captureRevisionRef.current++;
+          clearTracking();
+          setLive(null);
+          return;
+        }
       }
       if (phaseRef.current === 'finished') { pause(); stopCamera(); clearReadiness(); return; }
       const wasTraining = phaseRef.current === 'running' || phaseRef.current === 'paused' || phaseRef.current === 'preparing';
@@ -380,14 +402,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         captureRevisionRef.current++;
         clearTracking(); clearReadiness();
         if (cameraStatus === 'off') {
-          pause(); setMessage('Начинается упражнение с биомеханикой. Включите камеру и нажмите «Продолжить».');
-        } else {
-          preparationRef.current = {
-            fullBody: false, briefing: false, playTimeout: null,
-            manualOnly: false, openedCamera: false, returnPhase: 'paused',
-          };
-          setPlaying(false);
-          changePhase('preparing'); video.pause();
+          setMessage('Начинается упражнение с биомеханикой. Оценка доступна с камерой.');
         }
       }
       trackedBeforeRef.current = tracked;
@@ -442,6 +457,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       return;
     }
     if (cameraStatus === 'loading') return;
+    cancelRecovery();
     if (hasTrackedSegments) audio.unlock();
     const firstStart = phaseRef.current === 'ready' || phaseRef.current === 'finished' || video.ended;
     const returnPhase = phaseRef.current === 'paused' ? 'paused' : 'ready';
@@ -576,7 +592,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
           onWaiting={() => { captureRevisionRef.current++; setPlaying(false); markBuffering(true); clearTracking(); setLive(null); }}
           onPlaying={() => { markBuffering(false); if (phaseRef.current === 'running') setPlaying(true); }}
           onRateChange={() => { captureRevisionRef.current++; clearTracking(); }}
-          onSeeking={() => { captureRevisionRef.current++; clearReadiness(); resetScore(); setMessage('После перемотки оценка считается заново'); }}
+          onSeeking={() => { cancelRecovery(); captureRevisionRef.current++; clearReadiness(); resetScore(); setMessage('После перемотки оценка считается заново'); }}
           onEnded={() => finish(true)}
         />
         <canvas ref={trainerCanvasRef} style={overlayStyle} />

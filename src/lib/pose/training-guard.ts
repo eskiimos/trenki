@@ -4,7 +4,7 @@ import { hasPose } from './reference';
 
 /** Experimental thresholds: pause only on clearly moving references, never on static holds. */
 export const TRAINING_GUARD = {
-  missingMs: 1000,
+  missingMs: 5000,
   stationaryMs: 5000,
   windowMs: 1200,
   minimumWindowMs: 600,
@@ -15,6 +15,67 @@ export const TRAINING_GUARD = {
 } as const;
 
 type Angles = Record<AssessmentAngleKey, number | null>;
+export type TrainingPauseReason = 'missing' | 'stationary';
+const RECOVERY_HOLD_MS = 500;
+
+export interface TrainingRecovery {
+  reason: TrainingPauseReason;
+  stoppedFrame: number[];
+  visibleSince: number | null;
+  previousAt: number | null;
+  moved: boolean;
+}
+
+export function createTrainingRecovery(reason: TrainingPauseReason, stoppedFrame: number[]): TrainingRecovery {
+  return { reason, stoppedFrame, visibleSince: null, previousAt: null, moved: false };
+}
+
+function observeCamera(frame: number[], settings: AssessmentSettings, sideMode: 'same' | 'opposite') {
+  const angles = assessmentAngles(frame);
+  const keys = ASSESSMENT_ANGLES.filter(key => settings.weights[key] > 0);
+  const keyFor = (key: AssessmentAngleKey) => sideMode === 'opposite' ? OPPOSITE[key] : key;
+  const weight = keys.reduce((sum, key) => sum + settings.weights[key], 0);
+  const shown = keys.reduce((sum, key) => angles[keyFor(key)] === null ? sum : sum + settings.weights[key], 0);
+  const usable = hasPose(frame)
+    && settings.requiredAngles.every(key => settings.weights[key] <= 0 || angles[keyFor(key)] !== null)
+    && shown >= weight * 0.75
+    && weight > 0;
+  return { angles, keys, keyFor, weight, usable };
+}
+
+/** Only an automatic pause can arm this gate. A stationary athlete must move again or leave and return. */
+export function canRecoverTraining(
+  recovery: TrainingRecovery, frame: number[], timestampMs: number,
+  settings: AssessmentSettings, sideMode: 'same' | 'opposite',
+): boolean {
+  const camera = observeCamera(frame, settings, sideMode);
+  if (!Number.isFinite(timestampMs) || timestampMs < 0 || settings.enabled === false) return false;
+  const previous = recovery.previousAt;
+  if (previous !== null && timestampMs <= previous) return false;
+  recovery.previousAt = timestampMs;
+  if (!camera.usable) {
+    recovery.visibleSince = null;
+    recovery.reason = 'missing';
+    return false;
+  }
+  if (previous === null || timestampMs - previous > TRAINING_GUARD.maximumGapMs) {
+    recovery.visibleSince = null;
+    recovery.moved = false;
+  }
+  recovery.visibleSince ??= timestampMs;
+  if (recovery.reason === 'stationary' && !recovery.moved) {
+    const stopped = assessmentAngles(recovery.stoppedFrame);
+    let delta = 0, weight = 0;
+    for (const key of camera.keys) {
+      const current = camera.angles[camera.keyFor(key)], before = stopped[camera.keyFor(key)];
+      if (current === null || before === null) continue;
+      delta += Math.abs(current - before) * settings.weights[key];
+      weight += settings.weights[key];
+    }
+    recovery.moved = weight >= camera.weight * 0.75 && delta / weight > TRAINING_GUARD.cameraExcursionDeg;
+  }
+  return (recovery.reason === 'missing' || recovery.moved) && timestampMs - recovery.visibleSince >= RECOVERY_HOLD_MS;
+}
 type MotionSample = { time: number; reference: Angles; camera: Angles };
 export interface TrainingGuardState {
   signature: string | null;
@@ -47,7 +108,7 @@ export interface TrainingGuardInput {
 }
 
 export interface TrainingGuardResult {
-  reason: 'missing' | 'stationary' | null;
+  reason: TrainingPauseReason | null;
   missingMs: number;
   stationaryMs: number;
   referenceMoving: boolean;
@@ -59,8 +120,7 @@ const noPause = (): TrainingGuardResult => ({ reason: null, missingMs: 0, statio
 export function evaluateTrainingGuard(state: TrainingGuardState, input: TrainingGuardInput): TrainingGuardResult {
   const { timestampMs: now, mediaMs, settings } = input;
   const rate = input.playbackRate ?? 1;
-  const enabledAngles = ASSESSMENT_ANGLES.filter(key => settings.weights[key] > 0);
-  if (!input.enabled || settings.enabled === false || !enabledAngles.length
+  if (!input.enabled || settings.enabled === false
     || !Number.isFinite(now) || now < 0 || !Number.isFinite(mediaMs) || mediaMs < 0 || !Number.isFinite(rate) || rate <= 0) {
     resetTrainingGuard(state);
     return noPause();
@@ -75,14 +135,13 @@ export function evaluateTrainingGuard(state: TrainingGuardState, input: Training
   }
   state.signature = input.signature;
   state.previous = { timestampMs: now, mediaMs };
-  const opposite = input.sideMode === 'opposite';
-  const camera = assessmentAngles(input.cameraFrame);
-  const cameraKey = (key: AssessmentAngleKey) => opposite ? OPPOSITE[key] : key;
-  const enabledWeight = enabledAngles.reduce((sum, key) => sum + settings.weights[key], 0);
-  const visibleWeight = enabledAngles.reduce((sum, key) => camera[cameraKey(key)] === null ? sum : sum + settings.weights[key], 0);
-  const usableCamera = hasPose(input.cameraFrame)
-    && settings.requiredAngles.every(key => settings.weights[key] <= 0 || camera[cameraKey(key)] !== null)
-    && visibleWeight / enabledWeight >= 0.75;
+  const {
+    angles: camera, keys: enabledAngles, keyFor: cameraKey, weight: enabledWeight, usable: usableCamera,
+  } = observeCamera(input.cameraFrame, settings, input.sideMode ?? 'same');
+  if (enabledWeight === 0) {
+    resetTrainingGuard(state);
+    return noPause();
+  }
   if (!usableCamera) {
     state.samples = [];
     state.stationarySinceMs = null;

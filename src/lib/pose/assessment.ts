@@ -147,6 +147,7 @@ export function evaluatePoseAssessment(
   cameraFrame: number[],
   videoTimeMs: number,
   sideMode: AssessmentSideMode = 'opposite',
+  cameraAngles?: ReturnType<typeof assessmentAngles>,
 ): PoseAssessmentResult {
   if (!reference.segments.length) return unavailable('no_segments', 'Нет рабочих отрезков. Сначала разметьте эталон.');
   if (!Number.isFinite(videoTimeMs) || videoTimeMs < 0 || videoTimeMs >= reference.durationMs) {
@@ -179,7 +180,7 @@ export function evaluatePoseAssessment(
       expectedWeight, referenceTimeMs: teacher.timeMs,
     };
   }
-  const camera = assessmentAngles(cameraFrame);
+  const camera = cameraAngles ?? assessmentAngles(cameraFrame);
   const angleErrors: AssessmentAngleError[] = [];
   for (const key of referenceAngles) {
     const cameraKey = sideMode === 'opposite' ? OPPOSITE[key] : key;

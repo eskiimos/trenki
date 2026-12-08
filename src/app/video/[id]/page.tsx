@@ -29,6 +29,18 @@ import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-ass
 
 import VideoAssessment from '@/components/video/VideoAssessment';
 
+type SafariFullscreenVideo = HTMLVideoElement & {
+  webkitSupportsFullscreen?: boolean;
+  webkitDisplayingFullscreen?: boolean;
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+};
+type SafariFullscreenDocument = Document & {
+  webkitFullscreenElement?: Element | null;
+  webkitExitFullscreen?: () => void;
+};
+type LockableOrientation = ScreenOrientation & { lock?: (orientation: 'landscape') => Promise<void> };
+
 const NO_REPEAT_SEGMENTS: PlaybackRepeatSegment[] = [];
 const END_EPSILON_SEC = 0.5;
 const PLAYBACK_MODES = {
@@ -150,7 +162,8 @@ export default function VideoPage({ params }: VideoPageProps) {
   const [isMuted, setIsMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   // Отслеживание ориентации экрана (ландшафт/портрет) для мобильных устройств
-  const [isLandscape, setIsLandscape] = useState(false);
+  const [phoneLandscape, setPhoneLandscape] = useState(false);
+  const [dismissedLandscapeKey, setDismissedLandscapeKey] = useState<string | null>(null);
   const [videoId, setVideoId] = useState<string>('');
   const [videoData, setVideoData] = useState<VideoData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -208,8 +221,10 @@ export default function VideoPage({ params }: VideoPageProps) {
   const hasWorkoutRepeats = repeatEnabled && repeatSegments.some(segment => segment.repeat?.enabled);
   const playbackKey = `${videoId}:${fromWorkout ? sessionId ?? 'workout' : 'standalone'}`;
   const assessmentFrameRef = useRef<HTMLDivElement>(null);
-  const [assessmentFocusKey, setAssessmentFocusKey] = useState<string | null>(null);
-  const assessmentFocus = assessmentFocusKey === playbackKey;
+  const [playerFocusKey, setPlayerFocusKey] = useState<string | null>(null);
+  const playerFocus = playerFocusKey === playbackKey;
+  const isLandscape = phoneLandscape && dismissedLandscapeKey !== playbackKey;
+  const landscapeLockRef = useRef(false);
   const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
   const cameraActive = cameraPlaybackKey === playbackKey;
   const handleCameraChange = useCallback((active: boolean) => {
@@ -217,18 +232,19 @@ export default function VideoPage({ params }: VideoPageProps) {
   }, [playbackKey]);
 
   useEffect(() => {
-    if (!assessmentFocus) return;
+    if (!playerFocus) return;
     const frame = assessmentFrameRef.current;
     if (!frame) return;
     const previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const overflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    frame.querySelector<HTMLButtonElement>('[data-assessment-fullscreen]')?.focus({ preventScroll: true });
+    frame.querySelector<HTMLButtonElement>('[data-player-fullscreen], [data-assessment-fullscreen]')?.focus({ preventScroll: true });
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === 'Escape') {
         event.preventDefault();
-        setAssessmentFocusKey(null);
+        setPlayerFocusKey(null);
+        if (phoneLandscape) setDismissedLandscapeKey(playbackKey);
       }
       if (event.key !== 'Tab' || !frame) return;
       const items = Array.from(frame.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled)'))
@@ -251,7 +267,7 @@ export default function VideoPage({ params }: VideoPageProps) {
       document.removeEventListener('keydown', onKeyDown);
       previousFocus?.focus({ preventScroll: true });
     };
-  }, [assessmentFocus]);
+  }, [playerFocus, phoneLandscape, playbackKey]);
 
   // Скачано ли видео в офлайн (питает офлайн-баннер и выбор источника
   // воспроизведения; сама кнопка «Скачать» убрана — см. комментарий ниже).
@@ -429,7 +445,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   useEffect(() => {
     if (!videoId) return;
     const controller = new AbortController();
-    setAssessmentFocusKey(null);
+    setPlayerFocusKey(null);
     resumeAppliedRef.current = false;
     standalonePositionRef.current = null;
     positionSequenceRef.current = 0;
@@ -677,7 +693,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         setCharacteristicsGains(data.gains);
         setNewCharacteristics(data.newCharacteristics);
         setGainXp({ xp: data.xpEarned ?? 0, mult: data.tempoMultiplier ?? 1 });
-        setAssessmentFocusKey(null);
+        setPlayerFocusKey(null);
         setShowGainsModal(true);
 
         // Обновляем локальный профиль
@@ -844,70 +860,34 @@ export default function VideoPage({ params }: VideoPageProps) {
     };
   }, [videoData?.videoUrl]);
 
-  // Отслеживание изменения полноэкранного режима (кроссбраузерное)
   useEffect(() => {
-    const handleFullscreenChange = () => {
-      const isCurrentlyFullscreen = !!(
-        document.fullscreenElement ||
-        (document as any).webkitFullscreenElement ||
-        (document as any).mozFullScreenElement ||
-        (document as any).msFullscreenElement
-      );
-      setIsFullscreen(isCurrentlyFullscreen);
-    };
-
-    // Для iOS - отслеживаем события на video элементе
-    const handleWebkitFullscreenChange = () => {
-      if (videoRef.current) {
-        const isFullscreen = !!(videoRef.current as any).webkitDisplayingFullscreen;
-        setIsFullscreen(isFullscreen);
+    const frame = assessmentFrameRef;
+    const syncFullscreen = () => {
+      const current = frame.current;
+      const active = Boolean(current && (document.fullscreenElement === current
+        || (document as SafariFullscreenDocument).webkitFullscreenElement === current));
+      setIsFullscreen(active);
+      if (!active && landscapeLockRef.current) {
+        landscapeLockRef.current = false;
+        window.screen.orientation?.unlock?.();
       }
     };
-
-    // Добавляем все возможные события для кроссбраузерности
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-    document.addEventListener('mozfullscreenchange', handleFullscreenChange);
-    document.addEventListener('MSFullscreenChange', handleFullscreenChange);
-    
-    // iOS-специфичные события
-    if (videoRef.current) {
-      videoRef.current.addEventListener('webkitbeginfullscreen', handleWebkitFullscreenChange);
-      videoRef.current.addEventListener('webkitendfullscreen', handleWebkitFullscreenChange);
-    }
-    
+    const syncNativeVideo = (event: Event) => {
+      if (event.target === videoRef.current) setIsFullscreen(event.type === 'webkitbeginfullscreen');
+    };
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    document.addEventListener('webkitbeginfullscreen', syncNativeVideo, true);
+    document.addEventListener('webkitendfullscreen', syncNativeVideo, true);
     return () => {
-      document.removeEventListener('fullscreenchange', handleFullscreenChange);
-      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
-      document.removeEventListener('mozfullscreenchange', handleFullscreenChange);
-      document.removeEventListener('MSFullscreenChange', handleFullscreenChange);
-      
-      if (videoRef.current) {
-        videoRef.current.removeEventListener('webkitbeginfullscreen', handleWebkitFullscreenChange);
-        videoRef.current.removeEventListener('webkitendfullscreen', handleWebkitFullscreenChange);
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitbeginfullscreen', syncNativeVideo, true);
+      document.removeEventListener('webkitendfullscreen', syncNativeVideo, true);
+      if (landscapeLockRef.current) {
+        landscapeLockRef.current = false;
+        window.screen.orientation?.unlock?.();
       }
-    };
-  }, []);
-
-  // Отслеживание ориентации экрана для адаптации под горизонтальный режим
-  useEffect(() => {
-    const checkOrientation = () => {
-      // Проверяем: горизонтальная ориентация И мобильное устройство (ширина < 768px)
-      const isLandscapeOrientation = window.matchMedia('(orientation: landscape)').matches;
-      const isMobileWidth = window.innerWidth < 768;
-      setIsLandscape(isLandscapeOrientation && isMobileWidth);
-    };
-
-    // Проверяем при монтировании
-    checkOrientation();
-
-    // Слушаем изменения ориентации и размера экрана
-    window.addEventListener('resize', checkOrientation);
-    window.addEventListener('orientationchange', checkOrientation);
-    
-    return () => {
-      window.removeEventListener('resize', checkOrientation);
-      window.removeEventListener('orientationchange', checkOrientation);
     };
   }, []);
 
@@ -1090,7 +1070,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         // Подсказка «поверни телефон» — один раз НА УСТРОЙСТВО (localStorage),
         // а не при каждом запуске видео. Фолбэк при недоступном Fullscreen API
         // (toggleFullscreen) показывает её всегда, независимо от этого флага.
-        if (!assessmentFocus && !isFullscreen && !isLandscape && !hasShownHintRef.current) {
+        if (!playerFocus && !isFullscreen && !isLandscape && !hasShownHintRef.current) {
           hasShownHintRef.current = true;
           let alreadySeen = false;
           try {
@@ -1152,77 +1132,46 @@ export default function VideoPage({ params }: VideoPageProps) {
   // из-за чего одна стрелка перематывала на 15с, а пробел двойным togglePlay
   // не срабатывал. Удалён в пользу handleKeyDown.
 
-  // Проверка поддержки Fullscreen API
-  const checkFullscreenSupport = () => {
-    if (typeof document === 'undefined') return false;
-    return !!(
-      document.fullscreenEnabled ||
-      (document as any).webkitFullscreenEnabled ||
-      (document as any).mozFullScreenEnabled ||
-      (document as any).msFullscreenEnabled
-    );
-  };
-
-  // Универсальная функция для fullscreen с кроссбраузерной поддержкой
   const toggleFullscreen = () => {
-    // Keep both panels in one viewport, including on iOS with video-only fullscreen.
-    if (assessmentFocus || (cameraActive && !isFullscreen)) {
-      setAssessmentFocusKey(assessmentFocus ? null : playbackKey);
-      showControlsTemporarily();
-      return;
-    }
-    const supported = checkFullscreenSupport();
-    
-    if (!supported) {
-      // Если fullscreen не поддерживается, показываем сообщение о повороте телефона
-      showRotateHint();
-      console.warn('Fullscreen API не поддерживается, показываем подсказку');
-      return;
-    }
-
-    if (document.fullscreenElement || (document as any).webkitFullscreenElement || (document as any).mozFullScreenElement || (document as any).msFullscreenElement) {
-      // Выход из fullscreen
-      if (document.exitFullscreen) {
-        document.exitFullscreen().catch(console.error);
-      } else if ((document as any).webkitExitFullscreen) {
-        (document as any).webkitExitFullscreen();
-      } else if ((document as any).mozCancelFullScreen) {
-        (document as any).mozCancelFullScreen();
-      } else if ((document as any).msExitFullscreen) {
-        (document as any).msExitFullscreen();
-      }
-    } else {
-      // Для iOS Safari - используем webkitEnterFullscreen на самом video элементе
-      const video = videoRef.current;
-      // Video-only fullscreen cannot display the repeat buttons. Prefer the
-      // container/landscape fallback for repeat rules or the camera preview.
-      if (video && !hasWorkoutRepeats && !cameraActive && (video as any).webkitEnterFullscreen) {
-        try {
-          (video as any).webkitEnterFullscreen();
-          return;
-        } catch (err) {
-          console.error('iOS fullscreen failed:', err);
-          showRotateHint();
-        }
-      }
-
-      // Для остальных браузеров - используем родительский контейнер видео
-      const element = videoData?.assessment ? assessmentFrameRef.current : videoRef.current?.parentElement;
-      if (!element) return;
-
-      if (element.requestFullscreen) {
-        element.requestFullscreen().catch(() => showRotateHint());
-      } else if ((element as any).webkitRequestFullscreen) {
-        (element as any).webkitRequestFullscreen();
-      } else if ((element as any).mozRequestFullScreen) {
-        (element as any).mozRequestFullScreen();
-      } else if ((element as any).msRequestFullscreen) {
-        (element as any).msRequestFullscreen();
-      } else {
-        showRotateHint();
-      }
-    }
+    const frame = assessmentFrameRef.current;
+    const video = videoRef.current as SafariFullscreenVideo | null;
+    const safariDocument = document as SafariFullscreenDocument;
     showControlsTemporarily();
+    if (playerFocus || isFullscreen || isLandscape) {
+      if (phoneLandscape) setDismissedLandscapeKey(playbackKey);
+      if (playerFocus) setPlayerFocusKey(null);
+      else if (document.fullscreenElement === frame && document.exitFullscreen) {
+        void document.exitFullscreen().catch(() => {});
+      } else if (safariDocument.webkitFullscreenElement === frame) {
+        safariDocument.webkitExitFullscreen?.();
+      } else if (video?.webkitDisplayingFullscreen) video.webkitExitFullscreen?.();
+      return;
+    }
+    if (!frame) return;
+
+    const expandInPage = () => {
+      if (frame.isConnected && assessmentFrameRef.current === frame) setPlayerFocusKey(playbackKey);
+    };
+    if (!cameraActive && !hasWorkoutRepeats && video?.webkitEnterFullscreen && video.webkitSupportsFullscreen !== false) {
+      try {
+        video.webkitEnterFullscreen();
+        return;
+      } catch {
+        // The video may not yet be ready for the native iPhone player.
+      }
+    }
+    if (frame.requestFullscreen && document.fullscreenEnabled) {
+      void frame.requestFullscreen().then(async () => {
+        if (!window.matchMedia('(pointer: coarse)').matches || document.fullscreenElement !== frame) return;
+        const orientation = window.screen.orientation as LockableOrientation | undefined;
+        try {
+          if (!orientation?.lock) return;
+          await orientation.lock('landscape');
+          if (document.fullscreenElement === frame) landscapeLockRef.current = true;
+          else orientation.unlock?.();
+        } catch { /* Fullscreen still works if orientation is controlled by the system. */ }
+      }, expandInPage);
+    } else expandInPage();
   };
 
     const showControlsTemporarily = useCallback(() => {
@@ -1447,43 +1396,21 @@ export default function VideoPage({ params }: VideoPageProps) {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [togglePlay, toggleMute, showControlsTemporarily]);
 
-  // Отслеживание изменения полноэкранного режима
   useEffect(() => {
-    const handleFullscreenChange = () => {
-      setIsFullscreen(!!document.fullscreenElement);
+    const landscape = window.matchMedia('(orientation: landscape) and (max-height: 600px) and (pointer: coarse)');
+    const update = () => {
+      setPhoneLandscape(landscape.matches);
+      if (!landscape.matches) setDismissedLandscapeKey(null);
     };
-
-    document.addEventListener('fullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, []);
-
-  // Отслеживаем поворот экрана и размер окна, чтобы адаптировать UI для мобильного ландшафта
-  useEffect(() => {
-    const checkLandscape = () => {
-      try {
-        const mq = window.matchMedia && window.matchMedia('(orientation: landscape)');
-        const isOr = mq ? mq.matches : window.innerWidth > window.innerHeight;
-        // Считаем мобильным, если ширина меньше 900px (примерно breakpoint md) и ориентация landscape
-        setIsLandscape(isOr && window.innerWidth <= 900);
-      } catch (e) {
-        setIsLandscape(window.innerWidth > window.innerHeight && window.innerWidth <= 900);
-      }
-    };
-
-    checkLandscape();
-    window.addEventListener('orientationchange', checkLandscape);
-    window.addEventListener('resize', checkLandscape);
-    return () => {
-      window.removeEventListener('orientationchange', checkLandscape);
-      window.removeEventListener('resize', checkLandscape);
-    };
+    update();
+    landscape.addEventListener('change', update);
+    return () => landscape.removeEventListener('change', update);
   }, []);
 
   // Контейнер с адаптацией для ландшафтного режима на мобильных
   const containerClass = `min-h-screen bg-[#101530] ${isLandscape ? 'overflow-hidden h-screen' : ''}`;
   const assessment = videoData?.id === videoId ? videoData.assessment : null;
-  const assessmentFullscreen = assessmentFocus || (isFullscreen && Boolean(assessment));
-  const fillPlayer = isLandscape || assessmentFullscreen;
+  const fillPlayer = playerFocus || isFullscreen || isLandscape;
   // Нижний отступ = высота фиксированного тапбара (72px контента) + safe-area
   // (home-indicator) + запас. Фиксированный pb-20 (80px) не хватал на iPhone —
   // поле комментариев пряталось за баром (те же грабли были в /calendar).
@@ -1616,15 +1543,16 @@ export default function VideoPage({ params }: VideoPageProps) {
 
       {/* Video Player */}
       <div ref={assessmentFrameRef}
-        role={assessmentFocus ? 'dialog' : undefined}
-        aria-modal={assessmentFocus || undefined}
-        aria-label={assessmentFocus ? 'Тренировка с камерой' : undefined}
-        className={`${isLandscape || assessmentFocus ? 'fixed inset-0 z-50 flex flex-col bg-black'
-          : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'} ${assessmentFocus
+        role={playerFocus ? 'dialog' : undefined}
+        aria-modal={playerFocus || undefined}
+        aria-label={playerFocus ? 'Полноэкранный плеер' : undefined}
+        data-player-expanded={fillPlayer ? 'true' : undefined}
+        className={`${isLandscape || playerFocus ? 'fixed inset-0 z-[110] flex flex-col bg-black'
+          : fillPlayer ? 'flex h-full flex-col bg-black' : 'relative'} ${fillPlayer
           ? 'pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]'
           : ''}`}>
         <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
-          fillPlayer={fillPlayer} fullscreen={assessmentFullscreen} playing={isPlaying}
+          fillPlayer={fillPlayer} fullscreen={fillPlayer} playing={isPlaying}
           onCameraChange={handleCameraChange} onToggleFullscreen={toggleFullscreen} onTogglePlayback={togglePlay}
           assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
         <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
@@ -1842,7 +1770,7 @@ export default function VideoPage({ params }: VideoPageProps) {
               
               {/* Пилюля «поверни телефон» — ненавязчивая подсказка над нижней
                   панелью. Не блокирует контролы и тапы по видео. */}
-              {showFullscreenHint && !assessmentFocus && !isFullscreen && !isLandscape && (
+              {showFullscreenHint && !playerFocus && !isFullscreen && !isLandscape && (
                 <div className="absolute bottom-20 left-1/2 -translate-x-1/2 z-40 pointer-events-none">
                   <div className="flex items-center gap-2 bg-black/70 backdrop-blur-sm rounded-full px-4 py-2">
                     <Smartphone size={16} className="text-[#A1FF4A] rotate-90 flex-shrink-0" />
@@ -2149,10 +2077,11 @@ export default function VideoPage({ params }: VideoPageProps) {
                 {/* Fullscreen Button */}
                 <button
                   onClick={toggleFullscreen}
+                  data-player-fullscreen
                   className="transition-opacity hover:opacity-80 p-2 text-white"
-                  title={isFullscreen || assessmentFocus ? 'Выход из полноэкранного режима' : 'Полноэкранный режим'}
+                  title={fillPlayer ? 'Выход из полноэкранного режима' : 'Полноэкранный режим'}
                 >
-                  {isFullscreen || assessmentFocus
+                  {fillPlayer
                     ? <Minimize size={isLandscape ? 24 : 18} />
                     : <Maximize size={isLandscape ? 24 : 18} />}
                 </button>

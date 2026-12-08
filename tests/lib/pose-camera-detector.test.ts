@@ -30,6 +30,29 @@ describe('local camera detector transport',()=>{
     worker.emit({type:'result',id:1,result:{landmarks:[]}});expect(await detection).toEqual({landmarks:[]});detector.close();
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
+  it('transfers bounded canvas frames and preserves portrait and landscape aspect ratios', async () => {
+    const drawImage = vi.fn();
+    const canvas = { width: 0, height: 0, getContext: vi.fn(() => ({ drawImage })) };
+    vi.stubGlobal('document', { createElement: vi.fn(() => canvas) });
+    const detector = await createWorkerDetector(new AbortController().signal);
+    const worker = FakeWorker.instances[0]!;
+    const landscapeVideo = { videoWidth: 1920, videoHeight: 1080 } as HTMLVideoElement;
+    const landscape = detector.detect(landscapeVideo, 100);
+    await Promise.resolve();
+    expect(vi.mocked(createImageBitmap)).toHaveBeenLastCalledWith(canvas);
+    expect(drawImage).toHaveBeenLastCalledWith(landscapeVideo, 0, 0, 512, 288);
+    worker.emit({ type: 'result', id: 1, result: { landmarks: [] } });
+    await landscape;
+
+    const portraitVideo = { videoWidth: 1080, videoHeight: 1920 } as HTMLVideoElement;
+    const portrait = detector.detect(portraitVideo, 200);
+    await Promise.resolve();
+    expect(drawImage).toHaveBeenLastCalledWith(portraitVideo, 0, 0, 288, 512);
+    expect(document.createElement).toHaveBeenCalledOnce();
+    worker.emit({ type: 'result', id: 2, result: { landmarks: [] } });
+    await portrait;
+    detector.close();
+  });
   it('does not accept late or mismatched responses for another frame',async()=>{
     const detector=await createWorkerDetector(new AbortController().signal);const worker=FakeWorker.instances[0]!;
     const pending=detector.detect(video,100);await Promise.resolve();let settled=false;void pending.then(()=>settled=true);
