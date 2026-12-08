@@ -1604,6 +1604,7 @@ export default function VideoPage({ params }: VideoPageProps) {
                 poster={videoData?.thumbnail}
                 autoPlay={!fromWorkout || !sessionId}
                 muted={isMuted}
+                onVolumeChange={(event) => setIsMuted(event.currentTarget.muted)}
                 playsInline
                 webkit-playsinline="true"
                 x-webkit-airplay="allow"

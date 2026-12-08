@@ -5,6 +5,7 @@ export interface AudioSnapshot {
   playing: boolean;
   playingIntro?: boolean;
   countdown: number | null;
+  recovering?: boolean;
   readinessMessage: string | null;
   preparingFullBody?: boolean;
   buffering: boolean;
@@ -38,6 +39,7 @@ export function nextAudioDecision(state: AudioCueState, input: AudioSnapshot, no
   const readinessCondition = input.readinessMessage ? `ready:${input.readinessMessage}` : '';
   // Never announce a start while play() is pending/rejected or video is buffering.
   if (input.phase === 'running' && !input.playing && (!input.buffering || state.phase !== 'running')) return { stop: true, cue: null };
+  const recoveryCountdown = input.phase === 'paused' && input.recovering && input.countdown !== null;
   if (state.phase !== input.phase) {
     const before = state.phase;
     state.phase = input.phase; state.condition = input.phase === 'preparing' ? readinessCondition : ''; state.countdown = null; state.sinceMs = nowMs;
@@ -45,12 +47,15 @@ export function nextAudioDecision(state: AudioCueState, input: AudioSnapshot, no
     const text = input.phase === 'preparing' ? (input.preparingFullBody ? FULL_BODY_BRIEFING : 'Отойдите в кадр. Ждите отсчёта.')
       : input.phase === 'running' ? input.buffering ? null : input.playingIntro
         ? 'Началось вступление. Оценка начнётся с первого упражнения.' : 'Начинаем. Повторяйте за тренером.'
-      : input.phase === 'paused' ? input.interrupted ? 'Пауза. Проверьте камеру и нажмите продолжить.' : 'Пауза.'
+      : input.phase === 'paused' ? input.recovering ? 'Пауза. Видео продолжится, когда вы будете в рабочей зоне.'
+        : input.interrupted ? 'Пауза. Проверьте камеру и нажмите продолжить.' : 'Пауза.'
       : input.phase === 'finished' ? 'Тренировка завершена.'
       : before === 'preparing' ? input.interrupted ? 'Подготовка прервана. Проверьте камеру и снова нажмите подготовку.' : 'Подготовка отменена.' : null;
-    return { stop: true, cue: text ? { text, tone: input.phase === 'running' ? 'start' : input.phase === 'finished' ? 'finish' : 'notice' } : null };
+    if (!recoveryCountdown) {
+      return { stop: true, cue: text ? { text, tone: input.phase === 'running' ? 'start' : input.phase === 'finished' ? 'finish' : 'notice' } : null };
+    }
   }
-  if (input.phase === 'preparing' && input.countdown !== null && input.countdown >= 1 && input.countdown <= 3) {
+  if ((input.phase === 'preparing' || recoveryCountdown) && input.countdown !== null && input.countdown >= 1 && input.countdown <= 3) {
     const changed = state.countdown !== input.countdown;
     state.countdown = input.countdown; state.condition = ''; state.lastHintMs = nowMs;
     return { stop: changed, cue: changed ? { text: ['','Один','Два','Три'][input.countdown]!, tone: 'tick', count: input.countdown } : null };

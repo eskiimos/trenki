@@ -16,7 +16,8 @@ export const TRAINING_GUARD = {
 
 type Angles = Record<AssessmentAngleKey, number | null>;
 export type TrainingPauseReason = 'missing' | 'stationary';
-const RECOVERY_HOLD_MS = 500;
+const RESUME_COUNTDOWN_MS = 3000;
+const STATIONARY_RECOVERY_MS = 500;
 
 export interface TrainingRecovery {
   reason: TrainingPauseReason;
@@ -43,20 +44,29 @@ function observeCamera(frame: number[], settings: AssessmentSettings, sideMode: 
   return { angles, keys, keyFor, weight, usable };
 }
 
-/** Only an automatic pause can arm this gate. A stationary athlete must move again or leave and return. */
-export function canRecoverTraining(
+export function resetTrainingRecovery(recovery: TrainingRecovery): void {
+  recovery.visibleSince = null;
+  recovery.previousAt = null;
+  recovery.moved = false;
+}
+
+/** null waits for visibility or motion, 3–1 counts visible seconds and 0 allows playback. */
+export function advanceTrainingRecovery(
   recovery: TrainingRecovery, frame: number[], timestampMs: number,
   settings: AssessmentSettings, sideMode: 'same' | 'opposite',
-): boolean {
-  const camera = observeCamera(frame, settings, sideMode);
-  if (!Number.isFinite(timestampMs) || timestampMs < 0 || settings.enabled === false) return false;
+): number | null {
+  if (!Number.isFinite(timestampMs) || timestampMs < 0 || settings.enabled === false) {
+    resetTrainingRecovery(recovery);
+    return null;
+  }
   const previous = recovery.previousAt;
-  if (previous !== null && timestampMs <= previous) return false;
+  if (previous !== null && timestampMs <= previous) return null;
+  const camera = observeCamera(frame, settings, sideMode);
   recovery.previousAt = timestampMs;
   if (!camera.usable) {
-    recovery.visibleSince = null;
+    resetTrainingRecovery(recovery);
     recovery.reason = 'missing';
-    return false;
+    return null;
   }
   if (previous === null || timestampMs - previous > TRAINING_GUARD.maximumGapMs) {
     recovery.visibleSince = null;
@@ -74,7 +84,11 @@ export function canRecoverTraining(
     }
     recovery.moved = weight >= camera.weight * 0.75 && delta / weight > TRAINING_GUARD.cameraExcursionDeg;
   }
-  return (recovery.reason === 'missing' || recovery.moved) && timestampMs - recovery.visibleSince >= RECOVERY_HOLD_MS;
+  const visibleMs = timestampMs - recovery.visibleSince;
+  if (recovery.reason === 'stationary') {
+    return recovery.moved && visibleMs >= STATIONARY_RECOVERY_MS ? 0 : null;
+  }
+  return Math.max(0, Math.ceil((RESUME_COUNTDOWN_MS - visibleMs) / 1000));
 }
 type MotionSample = { time: number; reference: Angles; camera: Angles };
 export interface TrainingGuardState {
