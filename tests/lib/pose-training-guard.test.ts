@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createTrainingGuardState, evaluateTrainingGuard, resetTrainingGuard } from '../../src/lib/pose/training-guard';
+import { canRecoverTraining, createTrainingRecovery, createTrainingGuardState, evaluateTrainingGuard, resetTrainingGuard } from '../../src/lib/pose/training-guard';
 import { assessmentPreset } from '../../src/lib/pose/assessment-settings';
 import { encodeFrame, LANDMARKS, LM, type Landmark } from '../../src/lib/pose/reference';
 
@@ -67,18 +67,18 @@ describe('reference-aware training auto pause', () => {
   it('debounces a missing person and resets when the person comes back', () => {
     const state = createTrainingGuardState();
     const run = (t: number, missing: boolean) => evaluateTrainingGuard(state, { cameraFrame: missing ? [t] : pose(t), referenceFrame: pose(t, moving(t)), settings: rules, timestampMs: t, mediaMs: t, enabled: true, signature: 'set' });
-    expect(run(0, true).reason).toBeNull(); expect(run(900, true).reason).toBeNull();
-    expect(run(1000, true).reason).toBe('missing');
-    expect(run(1100, false).missingMs).toBe(0);
-    expect(run(1200, true).reason).toBeNull();
+    for (let t = 0; t < 5000; t += 100) expect(run(t, true).reason).toBeNull();
+    expect(run(5000, true).reason).toBe('missing');
+    expect(run(5100, false).missingMs).toBe(0);
+    expect(run(5200, true).reason).toBeNull();
   });
   it('requires visible enabled joints, while ignored arms may be out of the image', () => {
     const state = createTrainingGuardState();
     const base = { settings: rules, enabled: true, signature: 'visibility' };
     expect(evaluateTrainingGuard(state, { ...base, cameraFrame: pose(0, 180, 0, [LM.lWrist, LM.rWrist]), referenceFrame: pose(0), timestampMs: 0, mediaMs: 0 }).reason).toBeNull();
-    for (let t = 100; t <= 1100; t += 100) {
+    for (let t = 100; t <= 5100; t += 100) {
       const result = evaluateTrainingGuard(state, { ...base, cameraFrame: pose(t, 180, 0, [LM.lAnkle]), referenceFrame: pose(t), timestampMs: t, mediaMs: t });
-      if (t === 1100) expect(result.reason).toBe('missing');
+      if (t === 5100) expect(result.reason).toBe('missing');
     }
   });
   it('resets for disabled theory/rest, segment changes, seeks, buffer gaps and explicit resets', () => {
@@ -103,6 +103,36 @@ describe('reference-aware training auto pause', () => {
   it('uses wall time at half-speed instead of counting slowed media seconds', () => {
     const state = createTrainingGuardState();
     const run = (t: number) => evaluateTrainingGuard(state, { cameraFrame: [t], settings: rules, timestampMs: t, mediaMs: t / 2, playbackRate: 0.5, enabled: true, signature: 'slow' });
-    run(0); run(500); expect(run(1000).reason).toBe('missing');
+    for (let t = 0; t < 5000; t += 500) expect(run(t).reason).toBeNull();
+    expect(run(5000).reason).toBe('missing');
+  });
+});
+
+describe('automatic training recovery', () => {
+  it('requires steady visibility after returning, even if the athlete briefly crosses the frame', () => {
+    const recovery = createTrainingRecovery('missing', [5000]);
+    const step = (ms: number, visible = true) => canRecoverTraining(recovery, visible ? pose(ms) : [ms], ms, rules, 'same');
+    expect(step(5100, false)).toBe(false);
+    expect(step(5300)).toBe(false);
+    expect(step(5600, false)).toBe(false);
+    expect(step(6000)).toBe(false);
+    expect(step(6499)).toBe(false);
+    expect(step(6500)).toBe(true);
+  });
+
+  it('does not resume while the athlete remains still', () => {
+    const recovery = createTrainingRecovery('stationary', pose(5000));
+    const step = (ms: number, knee = 180) => canRecoverTraining(recovery, pose(ms, knee), ms, rules, 'opposite');
+    for (let t = 5100; t <= 8000; t += 100) expect(step(t, 178)).toBe(false);
+    expect(step(8100, 130)).toBe(true);
+  });
+
+  it('does not count missing or stale frames toward a continuous return', () => {
+    const recovery = createTrainingRecovery('stationary', pose(5000));
+    expect(canRecoverTraining(recovery, [5100], 5100, rules, 'same')).toBe(false);
+    expect(canRecoverTraining(recovery, pose(5200), 5200, rules, 'same')).toBe(false);
+    expect(canRecoverTraining(recovery, pose(7000), 7000, rules, 'same')).toBe(false);
+    expect(canRecoverTraining(recovery, pose(6900), 6900, rules, 'same')).toBe(false);
+    expect(canRecoverTraining(recovery, pose(7500), 7500, rules, 'same')).toBe(true);
   });
 });

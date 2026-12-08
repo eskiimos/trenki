@@ -6,11 +6,34 @@ export interface CameraDetector {
   close(): void;
 }
 const aborted = () => new DOMException('Camera stopped', 'AbortError');
+const CAMERA_FRAME_EDGE = 512;
+
+function createFrameSampler() {
+  let canvas: HTMLCanvasElement | null = null;
+  return (video: HTMLVideoElement) => {
+    const { videoWidth, videoHeight } = video;
+    if (!videoWidth || !videoHeight) return video;
+    const scale = Math.min(1, CAMERA_FRAME_EDGE / Math.max(videoWidth, videoHeight));
+    const width = Math.max(1, Math.round(videoWidth * scale));
+    const height = Math.max(1, Math.round(videoHeight * scale));
+    canvas ??= document.createElement('canvas');
+    const context = canvas.getContext('2d', { alpha: false });
+    if (!context) return video;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    context.drawImage(video, 0, 0, width, height);
+    return canvas;
+  };
+}
+
 export async function createMainDetector(signal: AbortSignal): Promise<CameraDetector> {
   if (signal.aborted) throw aborted();
   const model = await createLandmarker('pose_landmarker_lite');
   if (signal.aborted) { model.close(); throw aborted(); }
-  return { delegate: model.delegate, execution: 'main', detect: async (video, timestampMs) => model.detectForVideo(video, timestampMs), close: () => model.close() };
+  const sample = createFrameSampler();
+  return { delegate: model.delegate, execution: 'main', detect: async (video, timestampMs) => model.detectForVideo(sample(video), timestampMs), close: () => model.close() };
 }
 export function canUsePoseWorker(): boolean {
   return typeof Worker !== 'undefined' && typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function';
@@ -18,6 +41,7 @@ export function canUsePoseWorker(): boolean {
 export async function createWorkerDetector(signal: AbortSignal): Promise<CameraDetector> {
   if (signal.aborted) throw aborted();
   const worker = new Worker('/mediapipe/0.10.14/pose-camera-worker.js');
+  const sample = createFrameSampler();
   let closed = false, sequence = 0, inFlight = false;
   let pending: { id: number; resolve: (r: PoseResult) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> } | null = null;
   let readyReject: (e: Error) => void = () => {};
@@ -53,7 +77,7 @@ export async function createWorkerDetector(signal: AbortSignal): Promise<CameraD
         if (inFlight) throw new Error('Inference already in progress');
         inFlight = true;
         try {
-          const bitmap = await createImageBitmap(video);
+          const bitmap = await createImageBitmap(sample(video));
           if (closed || signal.aborted) { bitmap.close(); throw aborted(); }
           return await new Promise<PoseResult>((resolve, reject) => {
             const id = ++sequence;

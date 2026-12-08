@@ -20,7 +20,7 @@ export interface PoseResult {
 }
 
 export interface Landmarker {
-  detectForVideo(video: HTMLVideoElement, timestampMs: number): PoseResult;
+  detectForVideo(video: HTMLVideoElement | HTMLCanvasElement, timestampMs: number): PoseResult;
   close(): void;
   delegate: 'GPU' | 'CPU';
 }

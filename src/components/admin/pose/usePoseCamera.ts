@@ -156,7 +156,7 @@ export function usePoseCamera<T>({ onFrame, onUnavailable, captureContext, highl
         }
         const requestedFacingMode = callbacksRef.current.facingMode;
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: requestedFacingMode, width: { ideal: 640 }, height: { ideal: 480 } },
+          video: { facingMode: requestedFacingMode, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 24, max: 30 } },
           audio: false,
         });
         if (!isCurrent()) {
@@ -197,7 +197,8 @@ export function usePoseCamera<T>({ onFrame, onUnavailable, captureContext, highl
         setExecution(landmarker.execution);
         setStatus('ready');
 
-        let intervalMs = landmarker.delegate === 'GPU' ? 100 : 200;
+        let minimumIntervalMs = landmarker.delegate === 'GPU' ? 100 : 200;
+        let nextDetectionMs = -Infinity;
         let busy = false;
         let lastDetectionMs = -Infinity;
         let lastVideoTime = -1;
@@ -235,9 +236,10 @@ export function usePoseCamera<T>({ onFrame, onUnavailable, captureContext, highl
               video.videoWidth > 0 && video.currentTime !== lastVideoTime;
             if (fresh) lastFreshFrameMs = now;
             if (now - lastFreshFrameMs > 1000) notifyUnavailable('stale');
-            if (fresh && !busy && now - lastDetectionMs >= intervalMs) {
+            if (fresh && !busy && now >= nextDetectionMs) {
               const timestampMs = Math.max(now, lastDetectionMs + 1);
               lastDetectionMs = timestampMs;
+              nextDetectionMs = timestampMs + minimumIntervalMs;
               lastVideoTime = video.currentTime;
               unavailable = null;
               busy = true;
@@ -273,12 +275,19 @@ export function usePoseCamera<T>({ onFrame, onUnavailable, captureContext, highl
                     const fallback = await createMainDetector(session.controller.signal);
                     if (!isCurrent()) { fallback.close(); return; }
                     session.landmarker = fallback;
-                    intervalMs = fallback.delegate === 'GPU' ? 100 : 200;
+                    minimumIntervalMs = fallback.delegate === 'GPU' ? 100 : 200;
                     setDelegate(fallback.delegate); setExecution('main'); setStatus('ready');
                     lastFreshFrameMs = performance.now(); lastVideoTime = -1;
                   } catch { fail('Не удалось восстановить распознавание. Включите камеру снова.'); }
                 } else fail('Распознавание движений остановилось. Включите камеру снова; если ошибка повторяется, попробуйте другой браузер.');
-              }).finally(() => { busy = false; });
+              }).finally(() => {
+                if (detector.execution === 'main') {
+                  // Give the browser time to paint and decode video between synchronous inferences.
+                  const workMs = performance.now() - timestampMs;
+                  nextDetectionMs = Math.max(nextDetectionMs, timestampMs + Math.min(500, workMs * 3));
+                }
+                busy = false;
+              });
             }
           }
           if (isCurrent()) session.animationFrame = requestAnimationFrame(loop);
