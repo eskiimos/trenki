@@ -3,9 +3,10 @@
  * Добавляет дополнительные LoadType теги существующим видео
  */
 
-import { PrismaClient, LoadType } from '../src/generated/prisma/client';
+import { LoadType } from '../src/generated/prisma/client';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 async function addTestLoadTypes() {
   console.log('🧪 Добавляем тестовые LoadType теги для проверки генерации\n');

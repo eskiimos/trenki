@@ -3,7 +3,7 @@
 # /home/trenki/deploy-trigger/trigger (его пишет Next.js endpoint
 # /api/webhook/github-deploy при push'е в main).
 #
-# Шаги: git pull → docker build → prisma migrate deploy → up -d.
+# Шаги: git pull → docker build → compose up (с миграциями).
 # Логи: /var/log/trenki-auto-deploy.log
 
 set -e
@@ -25,22 +25,10 @@ fi
   git pull origin main 2>&1
 
   echo "--- build ---"
-  docker compose -f docker-compose.production.yml build app 2>&1 | tail -10
-
-  echo "--- migrate ---"
-  set -a
-  . ./.env.production
-  set +a
-  docker run --rm \
-    -e DATABASE_URL \
-    --network host \
-    -v "$(pwd)/prisma:/work/prisma" \
-    -w /work \
-    node:20-alpine sh -c \
-    "npm i --no-save --legacy-peer-deps --silent prisma@6.19.2 @prisma/client@6.19.2 && npx prisma migrate deploy" 2>&1 | tail -15
+  docker compose --env-file .env.production -f docker-compose.production.yml build migrate pose-worker app
 
   echo "--- up -d ---"
-  docker compose -f docker-compose.production.yml up -d app 2>&1 | tail -5
+  docker compose --env-file .env.production -f docker-compose.production.yml up -d app
 
   echo "--- health ---"
   sleep 8

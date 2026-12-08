@@ -3,9 +3,9 @@
  * Показывает какие теги созданы и сколько видео к ним привязано
  */
 
-import { PrismaClient } from '../src/generated/prisma/client';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 // Маппинг LoadType enum → Русское название
 const loadTypeNamesRu: Record<string, string> = {

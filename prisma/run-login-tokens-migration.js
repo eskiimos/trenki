@@ -1,8 +1,8 @@
-const { PrismaClient } = require('../src/generated/prisma');
+const { createPrismaClient } = require('../src/lib/prisma-client.cjs');
 const fs = require('fs');
 const path = require('path');
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 async function runMigration() {
   try {

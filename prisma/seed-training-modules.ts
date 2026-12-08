@@ -1,6 +1,7 @@
-import { PrismaClient, ModuleType, LoadType, MuscleGroup, Complexity } from '../src/generated/prisma';
+import { ModuleType, LoadType, MuscleGroup, Complexity } from '../src/generated/prisma';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 async function main() {
   console.log('🌱 Создаю тренировочные модули...');

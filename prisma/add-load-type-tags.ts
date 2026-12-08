@@ -1,6 +1,7 @@
-import { PrismaClient, LoadType } from '../src/generated/prisma';
+import { LoadType } from '../src/generated/prisma';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 /**
  * Скрипт для добавления LoadType тегов к существующим видео
