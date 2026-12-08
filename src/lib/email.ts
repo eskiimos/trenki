@@ -41,6 +41,8 @@ export async function sendEmail({ to, subject, html, from, text, headers }: Send
       headers,
     });
 
+    if (result.error) throw result.error;
+
     logger.info('email sent', { id: result.data?.id ?? null });
     return { success: true, data: result };
   } catch (error) {
