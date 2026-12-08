@@ -1,6 +1,6 @@
-const { PrismaClient } = require('../src/generated/prisma');
+const { createPrismaClient } = require('../src/lib/prisma-client.cjs');
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 async function main() {
   console.log('Seeding database...');

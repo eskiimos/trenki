@@ -8,6 +8,7 @@ WORKDIR /app
 # Копирование файлов зависимостей и prisma схемы (нужна для postinstall)
 COPY package*.json ./
 COPY prisma ./prisma/
+COPY prisma.config.ts ./
 
 # Установка curl для скачивания
 RUN apk add --no-cache curl

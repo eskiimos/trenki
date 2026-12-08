@@ -3,9 +3,10 @@
  * На основе названий и описаний
  */
 
-import { PrismaClient, LoadType } from '../src/generated/prisma/client';
+import { LoadType } from '../src/generated/prisma/client';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const prisma = new PrismaClient();
+const prisma = createPrismaClient();
 
 // Маппинг LoadType → Русские названия типов нагрузки
 const LOADTYPE_RU_MAPPING: Record<LoadType, string[]> = {

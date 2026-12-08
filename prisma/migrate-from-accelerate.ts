@@ -1,21 +1,21 @@
 /**
  * Скрипт миграции данных из Prisma Accelerate -> новая БД reg.ru
- * Запуск: npx ts-node --compiler-options '{"module":"commonjs"}' prisma/migrate-from-accelerate.ts
+ * Запуск: npx tsx prisma/migrate-from-accelerate.ts
  */
 import { PrismaClient } from '../src/generated/prisma';
 import { withAccelerate } from '@prisma/extension-accelerate';
+import { createPrismaClient } from '../src/lib/prisma-client.cjs';
 
-const OLD_DB_URL =
-  'prisma+postgres://accelerate.prisma-data.net/?api_key=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJqd3RfaWQiOjEsInNlY3VyZV9rZXkiOiJza181ZG9XUWVjNU1Bd1FlZWljVkVRdC0iLCJhcGlfa2V5IjoiMDFLNjE3OEYySk5IQTBXUFI5RkoyOVZGVDIiLCJ0ZW5hbnRfaWQiOiIyZjcyYjMyZWM0M2JhODg4NzhjYWRhNzVhZTgyNzJjYTE5ZmZmZWFmYjdlYzExMDIzMzdlZTY3MzZmOGQxOWEwIiwiaW50ZXJuYWxfc2VjcmV0IjoiOGQwZTQ2MzktM2NjYi00ODgzLTk0MWItNjEwYWNhOWFmYjQxIn0._NqmInkWY_M8upYGSfbz46gkomg_klV0s3nNjfp85Os';
+const { OLD_DB_URL, NEW_DB_URL } = process.env;
+if (!OLD_DB_URL || !NEW_DB_URL) {
+  throw new Error('Для переноса данных задайте OLD_DB_URL и NEW_DB_URL');
+}
 
-const NEW_DB_URL =
-  'postgresql://user1:%2FUCLwa6uf123@79.174.88.242:18878/db1?sslmode=require';
-
-const oldPrisma = new PrismaClient({ datasourceUrl: OLD_DB_URL }).$extends(
+const oldPrisma = new PrismaClient({ accelerateUrl: OLD_DB_URL }).$extends(
   withAccelerate()
 ) as unknown as PrismaClient;
 
-const newPrisma = new PrismaClient({ datasourceUrl: NEW_DB_URL });
+const newPrisma = createPrismaClient(NEW_DB_URL);
 
 async function main() {
   console.log('🚀 Начинаем миграцию данных из Prisma Accelerate -> reg.ru\n');

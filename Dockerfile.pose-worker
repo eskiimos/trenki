@@ -4,12 +4,13 @@ WORKDIR /app
 RUN apt-get update && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 COPY prisma ./prisma
+COPY prisma.config.ts ./
 RUN npm ci --legacy-peer-deps --ignore-scripts
 RUN npx prisma generate
 COPY tsconfig.json ./
 COPY src/lib ./src/lib
 COPY workers ./workers
-# Keep the generated Prisma client/engine at its native relative path.
+# Keep the generated Prisma client at its native relative path.
 RUN ./node_modules/.bin/esbuild workers/pose-worker.ts --bundle --platform=node --packages=external --external:../generated/prisma --outfile=dist/pose-worker.cjs
 RUN npm prune --omit=dev --legacy-peer-deps --ignore-scripts
 
