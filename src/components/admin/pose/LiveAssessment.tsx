@@ -6,7 +6,7 @@ import { Camera, CameraOff, Pause, Play, RotateCcw, Square, Volume2, VolumeX } f
 import { AdminButton, AdminCard, SectionTitle, inputStyle } from '@/components/admin/ui';
 import { frameIndexAt } from '@/lib/pose/reference';
 import { effectiveVideoTrackingEnabled } from '@/lib/pose/coaching-settings';
-import { clampReferenceSeek } from '@/lib/pose/reference-playback';
+import { clampReferenceSeek, MUTED_RESUME_MESSAGE, playRecoveredVideo } from '@/lib/pose/reference-playback';
 import { createTrainingGuardState, evaluateTrainingGuard } from '@/lib/pose/training-guard';
 import { createRepeatOfferState, advanceRepeatOffer, resetRepeatOffers, type RepeatOffer } from '@/lib/pose/repeat-offer';
 import {
@@ -50,7 +50,7 @@ function clearPlayTimeout(preparation: Preparation | null) {
 
 export default function LiveAssessment({ videoId }: { videoId: string }) {
   const audio = useAssessmentAudio();
-  const { recovering, cancelRecovery, waitForRecovery, recovered } = useTrainingRecovery();
+  const { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
   const [loaded, setLoaded] = useState<LoadedReference | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -72,6 +72,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const feedbackRef = useRef<LiveFeedback | null>(null);
   const [buffering, setBuffering] = useState(false);
   const [playing, setPlaying] = useState(false);
+  const [autoResumeMuted, setAutoResumeMuted] = useState(false);
   const [videoStart, setVideoStart] = useState<VideoStartStatus>('waiting');
   const [positionMs, setPositionMs] = useState(0);
   const [readiness, setReadiness] = useState(initialReadiness);
@@ -179,11 +180,14 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
           markBuffering(false);
           changePhase('running');
           setMessage(null);
-          void video.play().catch(() => {
-            if (playbackIdRef.current !== playbackId) return;
-            pause();
-            setMessage('Нажмите «Продолжить», чтобы запустить видео.');
-          });
+          const isCurrent = () => playbackIdRef.current === playbackId && trainerRef.current === video;
+          void playRecoveredVideo(video, () => isCurrent() && !document.hidden && !video.seeking)
+            .then(result => { if (isCurrent() && result === 'muted' && video.muted) setAutoResumeMuted(true); })
+            .catch(() => {
+              if (!isCurrent()) return;
+              pause();
+              setMessage('Нажмите «Продолжить», чтобы запустить видео.');
+            });
         }
         return;
       }
@@ -221,7 +225,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     },
     onUnavailable: (reason) => {
       if (reason === 'stale' || reason === 'restarting') {
-        if (recovering && phaseRef.current === 'paused') return;
+        if (recovering && phaseRef.current === 'paused') { resetRecoveryCountdown(); return; }
         if (phaseRef.current === 'preparing') {
           captureRevisionRef.current++;
           const next = { ...initialReadiness(), message: 'Жду свежий кадр с камеры.' };
@@ -319,13 +323,14 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     const preparation = preparationRef.current;
     const canCount = phase === 'preparing' && cameraStatus === 'ready' && videoStart !== 'starting' && !preparation?.briefing;
     observeAudio({ phase, playing: playing && !!video && !video.paused && !video.seeking && video.readyState >= 3,
-      playingIntro,
-      countdown: canCount && !needsPlayTap && readiness.sinceMs !== null && !readiness.ready ? readiness.secondsLeft : null,
+      playingIntro, recovering,
+      countdown: phase === 'paused' ? recoveryCountdown
+        : canCount && !needsPlayTap && readiness.sinceMs !== null && !readiness.ready ? readiness.secondsLeft : null,
       preparingFullBody: preparation?.fullBody,
       readinessMessage: canCount ? (needsPlayTap && readiness.ready ? START_VIDEO_PROMPT : readiness.message) : null, buffering,
       interrupted: !!cameraError || !!message?.startsWith('Запуск прерван.'),
       status: live?.status, guidance: feedback?.cameraJoints.length ? feedback.message : null });
-  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message]);
+  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message, recovering, recoveryCountdown]);
 
   useEffect(() => {
     const hide = () => {
@@ -464,6 +469,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     setMessage(null);
     if (phaseRef.current === 'finished' || video.ended) {
       resetScore();
+      setAutoResumeMuted(false);
       video.currentTime = 0;
     }
     naturalEndRef.current = false;
@@ -580,6 +586,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         <video ref={trainerRef} src={loaded.detail.playbackUrl} controls={phase !== 'preparing'} playsInline preload="metadata"
           style={{ width: '100%', height: '100%', objectFit: 'contain' }}
           onError={handleVideoError}
+          onVolumeChange={(event) => { if (!event.currentTarget.muted) setAutoResumeMuted(false); }}
           onPlay={() => {
             // Native controls cannot skip the explicitly armed preparation.
             if (phaseRef.current !== 'running' && preparationRef.current?.playTimeout == null) trainerRef.current?.pause();
@@ -616,9 +623,10 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       {phase !== 'preparing' && <p role="status" style={{ fontSize: 13, margin: '8px 0 0' }}>{statusText}</p>}
     </div>
     {audio.enabled && audio.notice && <p role="status" style={{ color: 'var(--color-muted)', fontSize: 12, margin: 0 }}>{audio.notice}</p>}
-    {(cameraError || message) && <AdminCard tone={cameraError ? 'danger' : 'default'} role={cameraError ? 'alert' : 'status'}>
-      {cameraError || message}
+    {(cameraError || message || recoveryCountdown !== null) && <AdminCard tone={cameraError ? 'danger' : 'default'} role={cameraError ? 'alert' : 'status'}>
+      {cameraError || (recoveryCountdown !== null ? `Продолжаем через ${recoveryCountdown}` : message)}
     </AdminCard>}
+    {autoResumeMuted && phase === 'running' && <p role="status">{MUTED_RESUME_MESSAGE}</p>}
     <div className={`flex flex-wrap gap-3 ${styles.controls}`}>
       <AdminButton icon={phase === 'ready' && hasTrackedSegments ? Camera : Play} disabled={!canStart} onClick={() => void start()}>
         {phase === 'running' ? 'Тренировка идёт' : phase === 'preparing' ? needsPlayTap ? 'Начать видео' : 'Подготовка…' : phase === 'paused' ? 'Продолжить' : phase === 'finished' ? 'Новая тренировка' : !hasTrackedSegments ? 'Смотреть видео' : 'Подготовиться и начать'}

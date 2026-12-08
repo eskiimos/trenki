@@ -19,6 +19,7 @@ import { assessmentPreset, visibleAssessmentPoints } from '@/lib/pose/assessment
 import { createFeedbackState, highlightPoints, updateLiveFeedback, type LiveFeedback } from '@/lib/pose/live-feedback';
 import { advanceReadiness, checkFullBodyReadiness, initialReadiness } from '@/lib/pose/readiness';
 import { frameIndexAt, hasPose } from '@/lib/pose/reference';
+import { MUTED_RESUME_MESSAGE, playRecoveredVideo } from '@/lib/pose/reference-playback';
 import { createTemporalState, evaluateTemporalAssessment } from '@/lib/pose/temporal-assessment';
 import { createTrainingGuardState, evaluateTrainingGuard } from '@/lib/pose/training-guard';
 import { loadVideoAssessment } from '@/lib/pose/video-assessment-client';
@@ -60,6 +61,7 @@ function AssessedVideo({
   const [readiness, setReadiness] = useState(initialReadiness);
   const readinessRef = useRef(readiness);
   const [manualStart, setManualStart] = useState(false);
+  const [autoResumeMuted, setAutoResumeMuted] = useState(false);
   const [reference, setReference] = useState<Reference | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
@@ -73,7 +75,7 @@ function AssessedVideo({
   const starting = useRef(false);
   const needsTap = useRef(false);
   const audio = useAssessmentAudio();
-  const { recovering, cancelRecovery, waitForRecovery, recovered } = useTrainingRecovery();
+  const { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
   const temporalRef = useRef(createTemporalState());
   const smoothingRef = useRef(createFeedbackState());
   const guardRef = useRef(createTrainingGuardState());
@@ -149,6 +151,7 @@ function AssessedVideo({
       : undefined,
     highlights: () => highlightPoints(lastFeedbackRef.current?.cameraJoints ?? []),
     onUnavailable: reason => {
+      resetRecoveryCountdown();
       resetFraming();
       resetLive();
       if (reason === 'camera') {
@@ -183,11 +186,12 @@ function AssessedVideo({
       if (phaseRef.current === 'paused' && video.paused) {
         if (recovered(frame, timestamp, settings, SIDE)) {
           const session = request.current;
-          void video.play().catch(() => {
-            if (request.current === session && phaseRef.current === 'paused') {
-              setMessage('Нажмите «Продолжить», чтобы запустить видео.');
-            }
-          });
+          const isCurrent = () => request.current === session && videoRef.current === video;
+          void playRecoveredVideo(video, () => isCurrent() && !document.hidden && !video.seeking && phaseRef.current === 'paused')
+            .then(result => { if (isCurrent() && result === 'muted' && video.muted) setAutoResumeMuted(true); })
+            .catch(() => {
+              if (isCurrent() && phaseRef.current === 'paused') setMessage('Нажмите «Продолжить», чтобы запустить видео.');
+            });
         }
         return;
       }
@@ -230,6 +234,7 @@ function AssessedVideo({
     request.current = null;
     stopCamera();
     cancelRecovery();
+    setAutoResumeMuted(false);
     silence();
     resetFraming();
     resetLive();
@@ -285,7 +290,7 @@ function AssessedVideo({
     const video = videoRef.current;
     if (!opened || !video || !withReference) return;
     const play = () => {
-      if (phaseRef.current === 'finished') return;
+      if (video.paused || phaseRef.current === 'finished') return;
       cancelRecovery();
       bufferingRef.current = false;
       setBuffering(false);
@@ -322,6 +327,8 @@ function AssessedVideo({
       onCameraChange(false);
       changePhase('finished');
     };
+    const volumeChange = () => { if (!video.muted) setAutoResumeMuted(false); };
+    video.addEventListener('volumechange', volumeChange);
     video.addEventListener('playing', play);
     video.addEventListener('pause', pause);
     video.addEventListener('seeking', seek);
@@ -329,6 +336,7 @@ function AssessedVideo({
     video.addEventListener('ratechange', resetLive);
     video.addEventListener('ended', end);
     return () => {
+      video.removeEventListener('volumechange', volumeChange);
       video.removeEventListener('playing', play);
       video.removeEventListener('pause', pause);
       video.removeEventListener('seeking', seek);
@@ -343,13 +351,14 @@ function AssessedVideo({
   useEffect(() => {
     if (!opened || !withReference || error || cameraError) return;
     observe({
-      phase, playing: phase === 'running' && !buffering, playingIntro: inIntro, countdown,
+      phase, playing: phase === 'running' && !buffering, playingIntro: inIntro,
+      countdown: phase === 'paused' ? recoveryCountdown : countdown, recovering,
       readinessMessage: readiness.message, preparingFullBody: phase === 'preparing',
-      buffering, interrupted: !!message,
+      buffering, interrupted: !recovering && !!message,
       status: atSegment ? status : undefined,
       guidance: atSegment && feedback?.cameraJoints.length ? feedback.message : null,
     });
-  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, status, withReference]);
+  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, recovering, recoveryCountdown, status, withReference]);
 
   const cameraOn = opened && phase !== 'finished';
   const canRetry = cameraOn && !!cameraError;
@@ -367,7 +376,8 @@ function AssessedVideo({
     hint = !reference ? 'Загружаю эталон…' : cameraStatus !== 'ready' ? 'Включаю камеру…'
       : manualStart && readiness.ready ? 'Камера готова. Нажмите «Начать видео».' : countdown ? `Начинаем через ${countdown}` : readiness.message;
   }
-  if (phase === 'paused' || phase === 'finished') hint = message ?? 'Видео на паузе.';
+  if (phase === 'paused' || phase === 'finished') hint = recoveryCountdown !== null
+    ? `Продолжаем через ${recoveryCountdown}` : message ?? 'Видео на паузе.';
   const problem = cameraError || error;
   const manualPlayAvailable = preparing && manualStart && readiness.ready;
   const playLabel = playing ? 'Пауза' : manualPlayAvailable ? 'Начать видео' : 'Продолжить';
@@ -400,6 +410,7 @@ function AssessedVideo({
       <div className={fullscreen ? 'text-xs text-white' : 'mt-1.5 text-xs text-muted'}>
         {phase === 'finished' && score !== null && <strong className={`mr-2 text-brand ${fullscreen ? 'text-3xl' : 'text-sm'}`}>{formatScore(score)}</strong>}
         <span role={problem ? 'alert' : 'status'}>{problem || hint}</span>
+        {autoResumeMuted && phase === 'running' && <p className="mt-1">{MUTED_RESUME_MESSAGE}</p>}
         {!problem && cameraOn && audio.notice && <p className="mt-1">{audio.notice}</p>}
       </div>
     </>

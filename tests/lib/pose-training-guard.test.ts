@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { canRecoverTraining, createTrainingRecovery, createTrainingGuardState, evaluateTrainingGuard, resetTrainingGuard } from '../../src/lib/pose/training-guard';
+import { advanceTrainingRecovery, createTrainingRecovery, createTrainingGuardState, evaluateTrainingGuard, resetTrainingGuard, resetTrainingRecovery } from '../../src/lib/pose/training-guard';
 import { assessmentPreset } from '../../src/lib/pose/assessment-settings';
 import { encodeFrame, LANDMARKS, LM, type Landmark } from '../../src/lib/pose/reference';
 
@@ -109,30 +109,36 @@ describe('reference-aware training auto pause', () => {
 });
 
 describe('automatic training recovery', () => {
-  it('requires steady visibility after returning, even if the athlete briefly crosses the frame', () => {
+  it('counts down three continuous seconds after returning and starts again after another loss', () => {
     const recovery = createTrainingRecovery('missing', [5000]);
-    const step = (ms: number, visible = true) => canRecoverTraining(recovery, visible ? pose(ms) : [ms], ms, rules, 'same');
-    expect(step(5100, false)).toBe(false);
-    expect(step(5300)).toBe(false);
-    expect(step(5600, false)).toBe(false);
-    expect(step(6000)).toBe(false);
-    expect(step(6499)).toBe(false);
-    expect(step(6500)).toBe(true);
+    const step = (ms: number, visible = true) => advanceTrainingRecovery(recovery, visible ? pose(ms) : [ms], ms, rules, 'same');
+    expect(step(5100, false)).toBeNull();
+    expect(step(5300)).toBe(3);
+    expect(step(5800, false)).toBeNull();
+    expect(step(6000)).toBe(3);
+    expect(step(7000)).toBe(2);
+    expect(step(8000)).toBe(1);
+    expect(step(8999)).toBe(1);
+    expect(step(9000)).toBe(0);
   });
 
   it('does not resume while the athlete remains still', () => {
     const recovery = createTrainingRecovery('stationary', pose(5000));
-    const step = (ms: number, knee = 180) => canRecoverTraining(recovery, pose(ms, knee), ms, rules, 'opposite');
-    for (let t = 5100; t <= 8000; t += 100) expect(step(t, 178)).toBe(false);
-    expect(step(8100, 130)).toBe(true);
+    const step = (ms: number, knee = 180) => advanceTrainingRecovery(recovery, pose(ms, knee), ms, rules, 'opposite');
+    for (let t = 5100; t <= 8000; t += 100) expect(step(t, 178)).toBeNull();
+    expect(step(8100, 130)).toBe(0);
   });
 
-  it('does not count missing or stale frames toward a continuous return', () => {
+  it('restarts the countdown after a camera gap or a detector restart', () => {
     const recovery = createTrainingRecovery('stationary', pose(5000));
-    expect(canRecoverTraining(recovery, [5100], 5100, rules, 'same')).toBe(false);
-    expect(canRecoverTraining(recovery, pose(5200), 5200, rules, 'same')).toBe(false);
-    expect(canRecoverTraining(recovery, pose(7000), 7000, rules, 'same')).toBe(false);
-    expect(canRecoverTraining(recovery, pose(6900), 6900, rules, 'same')).toBe(false);
-    expect(canRecoverTraining(recovery, pose(7500), 7500, rules, 'same')).toBe(true);
+    const step = (ms: number, visible = true) => advanceTrainingRecovery(recovery, visible ? pose(ms) : [ms], ms, rules, 'same');
+    expect(step(5100, false)).toBeNull();
+    expect(step(5200)).toBe(3);
+    expect(step(6200)).toBe(2);
+    expect(step(7500)).toBe(3);
+    expect(step(7400)).toBeNull();
+    expect(step(8500)).toBe(2);
+    resetTrainingRecovery(recovery);
+    expect(step(9000)).toBe(3);
   });
 });

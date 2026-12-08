@@ -30,6 +30,18 @@ describe('audible live assessment cues', () => {
     expect(nextAudioDecision(state, prep, 200)).toEqual({ stop: true, cue: null });
     expect(nextAudioDecision(state, { ...prep, countdown: 3 }, 300).cue?.text).toBe('Три');
   });
+  it('counts down during an automatic pause after a long absence and stops the cue when framing is lost', () => {
+    const state = createAudioCueState();
+    const paused = input({ phase: 'paused', playing: false, recovering: true });
+    expect(nextAudioDecision(state, paused, 0).cue?.text).toContain('продолжится');
+    expect(nextAudioDecision(state, { ...paused, countdown: 3 }, 5000).cue?.text).toBe('Три');
+    expect(nextAudioDecision(state, { ...paused, countdown: 2 }, 6000).cue?.text).toBe('Два');
+    expect(nextAudioDecision(state, paused, 6200)).toEqual({ stop: true, cue: null });
+    expect(nextAudioDecision(state, { ...paused, countdown: 3 }, 7000).cue?.text).toBe('Три');
+    expect(nextAudioDecision(state, { ...paused, countdown: 2 }, 8000).cue?.text).toBe('Два');
+    expect(nextAudioDecision(state, { ...paused, countdown: 1 }, 9000).cue?.text).toBe('Один');
+    expect(nextAudioDecision(state, input(), 10000).cue?.tone).toBe('start');
+  });
   it('does not announce start for pending or rejected autoplay, including initial buffering', () => {
     const state = createAudioCueState();
     nextAudioDecision(state, input({ phase: 'preparing' }), 0);
