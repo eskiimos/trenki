@@ -32,15 +32,15 @@ describe('audible live assessment cues', () => {
   });
   it('counts down during an automatic pause after a long absence and stops the cue when framing is lost', () => {
     const state = createAudioCueState();
-    const paused = input({ phase: 'paused', playing: false, recovering: true });
-    expect(nextAudioDecision(state, paused, 0).cue?.text).toContain('продолжится');
-    expect(nextAudioDecision(state, { ...paused, countdown: 3 }, 5000).cue?.text).toBe('Три');
+    const paused = input({ phase: 'paused', playing: false, recoveryReason: 'missing' });
+    expect(nextAudioDecision(state, paused, 0).cue?.recording).toBe('return-to-frame');
+    expect(nextAudioDecision(state, { ...paused, countdown: 3 }, 5000).cue).toMatchObject({ text: 'Три', recording: 'count-3' });
     expect(nextAudioDecision(state, { ...paused, countdown: 2 }, 6000).cue?.text).toBe('Два');
     expect(nextAudioDecision(state, paused, 6200)).toEqual({ stop: true, cue: null });
     expect(nextAudioDecision(state, { ...paused, countdown: 3 }, 7000).cue?.text).toBe('Три');
     expect(nextAudioDecision(state, { ...paused, countdown: 2 }, 8000).cue?.text).toBe('Два');
     expect(nextAudioDecision(state, { ...paused, countdown: 1 }, 9000).cue?.text).toBe('Один');
-    expect(nextAudioDecision(state, input(), 10000).cue?.tone).toBe('start');
+    expect(nextAudioDecision(state, input(), 10000).cue?.recording).toBe('start');
   });
   it('does not announce start for pending or rejected autoplay, including initial buffering', () => {
     const state = createAudioCueState();
@@ -50,11 +50,25 @@ describe('audible live assessment cues', () => {
     expect(nextAudioDecision(state, input({ phase: 'paused', playing: false }), 300).cue?.text).toBe('Пауза.');
     expect(nextAudioDecision(state, input(), 400).cue?.tone).toBe('start');
   });
-  it('announces the intro separately from the first scored exercise', () => {
+  it('uses the intro, resume and new-workout recordings at the matching phase', () => {
     const state = createAudioCueState();
-    expect(nextAudioDecision(state, input({ playingIntro: true }), 0).cue?.text).toContain('Началось вступление');
-    nextAudioDecision(state, input({ phase: 'preparing', playing: false }), 1000);
-    expect(nextAudioDecision(state, input(), 1400).cue?.text).toBe('Начинаем. Повторяйте за тренером.');
+    expect(nextAudioDecision(state, input({ playingIntro: true }), 0).cue?.recording).toBe('intro');
+    expect(nextAudioDecision(state, input({ playingIntro: true }), 3000).cue).toBeNull();
+    expect(nextAudioDecision(state, input({ phase: 'paused', playing: false }), 3100).cue?.recording).toBe('pause');
+    expect(nextAudioDecision(state, input(), 15000).cue?.recording).toBe('resume');
+    expect(nextAudioDecision(state, input({ phase: 'finished' }), 16000).cue?.recording).toBe('finish');
+    expect(nextAudioDecision(state, input(), 17000).cue?.recording).toBe('start');
+  });
+  it('uses the rest recording and changes to return-to-frame if the athlete leaves during the pause', () => {
+    const state = createAudioCueState();
+    nextAudioDecision(state, input(), 0);
+    const paused = input({ phase: 'paused', playing: false, recoveryReason: 'stationary' });
+    expect(nextAudioDecision(state, paused, 100).cue?.recording).toBe('rest');
+    const missing = { ...paused, recoveryReason: 'missing' as const };
+    expect(nextAudioDecision(state, missing, 2500).cue?.recording).toBe('return-to-frame');
+    expect(nextAudioDecision(state, missing, 5000).cue).toBeNull();
+    expect(nextAudioDecision(state, { ...missing, countdown: 1 }, 5100).cue?.recording).toBe('count-1');
+    expect(nextAudioDecision(state, input(), 6200).cue?.recording).toBe('resume');
   });
   it('distinguishes canceled preparation from camera interruption and announces finish once', () => {
     for (const interrupted of [false, true]) {

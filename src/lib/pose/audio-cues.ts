@@ -1,3 +1,5 @@
+import type { TrainingPauseReason } from './training-guard';
+
 export type AudioPhase = 'ready' | 'preparing' | 'running' | 'paused' | 'finished';
 export const FULL_BODY_BRIEFING = 'Встаньте так, чтобы всё тело было в кадре. Во время упражнений оставайтесь в рабочей зоне. На отдыхе можно подойти к экрану.';
 export interface AudioSnapshot {
@@ -5,7 +7,7 @@ export interface AudioSnapshot {
   playing: boolean;
   playingIntro?: boolean;
   countdown: number | null;
-  recovering?: boolean;
+  recoveryReason?: TrainingPauseReason | null;
   readinessMessage: string | null;
   preparingFullBody?: boolean;
   buffering: boolean;
@@ -13,9 +15,21 @@ export interface AudioSnapshot {
   status?: string;
   guidance: string | null;
 }
-export interface AudioCue { text: string; tone: 'tick' | 'start' | 'notice' | 'finish'; count?: number }
+export type CoachRecording =
+  | 'prepare' | 'intro' | 'start' | 'resume' | 'pause' | 'rest' | 'return-to-frame'
+  | 'count-1' | 'count-2' | 'count-3' | 'partial-frame' | 'buffering' | 'camera-interrupted'
+  | 'finish' | 'sound-test';
+
+export interface AudioCue {
+  text: string;
+  tone: 'tick' | 'start' | 'notice' | 'finish';
+  count?: number;
+  recording?: CoachRecording;
+}
 export interface AudioCueState {
   phase: AudioPhase;
+  hasPlayed: boolean;
+  recoveryReason: TrainingPauseReason | null;
   condition: string;
   sinceMs: number;
   lastMs: number | null;
@@ -23,42 +37,76 @@ export interface AudioCueState {
   spoken: Record<string, number>;
   countdown: number | null;
 }
-export const createAudioCueState = (): AudioCueState => ({ phase: 'ready', condition: '', sinceMs: 0, lastMs: null, lastHintMs: -Infinity, spoken: {}, countdown: null });
+export const createAudioCueState = (): AudioCueState => ({ phase: 'ready', hasPlayed: false, recoveryReason: null, condition: '', sinceMs: 0, lastMs: null, lastHintMs: -Infinity, spoken: {}, countdown: null });
+
+const recordedCounts = [undefined, 'count-1', 'count-2', 'count-3'] as const;
+
+function pauseCue(reason: TrainingPauseReason | null, interrupted: boolean): AudioCue {
+  if (reason === 'missing') return {
+    text: 'Вернитесь в кадр. Продолжим после отсчёта.', tone: 'notice', recording: 'return-to-frame',
+  };
+  if (reason === 'stationary') return {
+    text: 'Передохните. Как снова начнёте двигаться, продолжим.', tone: 'notice', recording: 'rest',
+  };
+  return interrupted
+    ? { text: 'Пауза. Проверьте камеру и нажмите продолжить.', tone: 'notice', recording: 'camera-interrupted' }
+    : { text: 'Пауза.', tone: 'notice', recording: 'pause' };
+}
 
 /** No scheduled countdown: each tick requires a new, fresh readiness observation. */
 export function nextAudioDecision(state: AudioCueState, input: AudioSnapshot, nowMs: number): { stop: boolean; cue: AudioCue | null } {
   if (!Number.isFinite(nowMs)) return { stop: true, cue: null };
   if (state.lastMs !== null && (nowMs < state.lastMs || nowMs - state.lastMs > 1500)) {
     const reset = createAudioCueState();
-    // Loading the camera or speaking the briefing can take several seconds.
-    // Clear stale hints without replaying the briefing when frames arrive.
-    if (state.phase === 'preparing' && input.phase === 'preparing' && input.preparingFullBody) reset.phase = 'preparing';
+    reset.hasPlayed = state.hasPlayed;
+    if (state.phase === input.phase && (state.phase === 'running' || state.phase === 'paused'
+      || (state.phase === 'preparing' && input.preparingFullBody))) {
+      reset.phase = state.phase;
+      reset.recoveryReason = state.recoveryReason;
+    }
     Object.assign(state, reset);
   }
   state.lastMs = nowMs;
   const readinessCondition = input.readinessMessage ? `ready:${input.readinessMessage}` : '';
-  // Never announce a start while play() is pending/rejected or video is buffering.
+  // Announce playback only once the video is actually playing.
   if (input.phase === 'running' && !input.playing && (!input.buffering || state.phase !== 'running')) return { stop: true, cue: null };
-  const recoveryCountdown = input.phase === 'paused' && input.recovering && input.countdown !== null;
+  const recoveryReason = input.phase === 'paused' ? input.recoveryReason ?? null : null;
+  const recoveryChanged = state.recoveryReason !== recoveryReason;
+  state.recoveryReason = recoveryReason;
+  const recoveryCountdown = !!recoveryReason && input.countdown !== null;
   if (state.phase !== input.phase) {
     const before = state.phase;
     state.phase = input.phase; state.condition = input.phase === 'preparing' ? readinessCondition : ''; state.countdown = null; state.sinceMs = nowMs;
     state.lastHintMs = nowMs; state.spoken = {};
-    const text = input.phase === 'preparing' ? (input.preparingFullBody ? FULL_BODY_BRIEFING : 'Отойдите в кадр. Ждите отсчёта.')
-      : input.phase === 'running' ? input.buffering ? null : input.playingIntro
-        ? 'Началось вступление. Оценка начнётся с первого упражнения.' : 'Начинаем. Повторяйте за тренером.'
-      : input.phase === 'paused' ? input.recovering ? 'Пауза. Видео продолжится, когда вы будете в рабочей зоне.'
-        : input.interrupted ? 'Пауза. Проверьте камеру и нажмите продолжить.' : 'Пауза.'
-      : input.phase === 'finished' ? 'Тренировка завершена.'
-      : before === 'preparing' ? input.interrupted ? 'Подготовка прервана. Проверьте камеру и снова нажмите подготовку.' : 'Подготовка отменена.' : null;
-    if (!recoveryCountdown) {
-      return { stop: true, cue: text ? { text, tone: input.phase === 'running' ? 'start' : input.phase === 'finished' ? 'finish' : 'notice' } : null };
+    let cue: AudioCue | null = null;
+    if (input.phase === 'preparing') {
+      cue = { text: input.preparingFullBody ? FULL_BODY_BRIEFING : 'Отойдите в кадр. Ждите отсчёта.', tone: 'notice', recording: 'prepare' };
+    } else if (input.phase === 'running' && !input.buffering) {
+      cue = state.hasPlayed ? { text: 'Продолжаем!', tone: 'start', recording: 'resume' }
+        : input.playingIntro ? { text: 'Началось вступление. Оценка начнётся с первого упражнения.', tone: 'start', recording: 'intro' }
+        : { text: 'Начинаем. Повторяйте за тренером.', tone: 'start', recording: 'start' };
+      state.hasPlayed = true;
+    } else if (input.phase === 'paused') {
+      cue = pauseCue(recoveryReason, input.interrupted);
+    } else if (input.phase === 'finished') {
+      state.hasPlayed = false;
+      cue = { text: 'Тренировка завершена.', tone: 'finish', recording: 'finish' };
+    } else if (input.phase === 'ready') {
+      state.hasPlayed = false;
+      if (before === 'preparing') cue = input.interrupted
+        ? { text: 'Подготовка прервана. Проверьте камеру и снова нажмите подготовку.', tone: 'notice' }
+        : { text: 'Подготовка отменена.', tone: 'notice' };
     }
+    if (!recoveryCountdown) return { stop: true, cue };
+  } else if (recoveryReason && recoveryChanged && !recoveryCountdown) {
+    state.countdown = null;
+    return { stop: true, cue: pauseCue(recoveryReason, input.interrupted) };
   }
   if ((input.phase === 'preparing' || recoveryCountdown) && input.countdown !== null && input.countdown >= 1 && input.countdown <= 3) {
-    const changed = state.countdown !== input.countdown;
-    state.countdown = input.countdown; state.condition = ''; state.lastHintMs = nowMs;
-    return { stop: changed, cue: changed ? { text: ['','Один','Два','Три'][input.countdown]!, tone: 'tick', count: input.countdown } : null };
+    const count = input.countdown;
+    const changed = state.countdown !== count;
+    state.countdown = count; state.condition = ''; state.lastHintMs = nowMs;
+    return { stop: changed, cue: changed ? { text: ['','Один','Два','Три'][count]!, tone: 'tick', count, recording: recordedCounts[count] } : null };
   }
   const countdownLost = state.countdown !== null;
   state.countdown = null;
@@ -87,5 +135,6 @@ export function nextAudioDecision(state: AudioCueState, input: AudioSnapshot, no
     : condition === 'missing' ? 'Камера не видит вас. Вернитесь в кадр.'
     : condition === 'partial' ? 'Часть тела не видна. Отойдите от камеры или измените ракурс.'
     : 'Видео загружается. Оценка на паузе.';
-  return { stop: true, cue: { text, tone: 'notice' } };
+  const recording = condition === 'buffering' ? 'buffering' : condition === 'partial' ? 'partial-frame' : undefined;
+  return { stop: true, cue: { text, tone: 'notice', recording } };
 }

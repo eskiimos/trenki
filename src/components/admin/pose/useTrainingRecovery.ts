@@ -4,18 +4,18 @@ import type { AssessmentSettings } from '@/lib/pose/assessment-settings';
 
 export function useTrainingRecovery() {
   const recovery = useRef<TrainingRecovery | null>(null);
-  const [recovering, setRecovering] = useState(false);
+  const [recoveryReason, setRecoveryReason] = useState<TrainingPauseReason | null>(null);
   const [recoveryCountdown, setRecoveryCountdown] = useState<number | null>(null);
 
   const cancelRecovery = useCallback(() => {
     recovery.current = null;
-    setRecovering(false);
+    setRecoveryReason(null);
     setRecoveryCountdown(null);
   }, []);
 
   function waitForRecovery(reason: TrainingPauseReason, frame: number[]) {
     recovery.current = createTrainingRecovery(reason, frame);
-    setRecovering(true);
+    setRecoveryReason(reason);
     setRecoveryCountdown(null);
   }
 
@@ -32,9 +32,10 @@ export function useTrainingRecovery() {
       cancelRecovery();
       return true;
     }
+    setRecoveryReason(recovery.current.reason);
     setRecoveryCountdown(countdown);
     return false;
   }
 
-  return { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered };
+  return { recovering: recoveryReason !== null, recoveryReason, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered };
 }

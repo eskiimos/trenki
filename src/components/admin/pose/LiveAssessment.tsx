@@ -50,7 +50,7 @@ function clearPlayTimeout(preparation: Preparation | null) {
 
 export default function LiveAssessment({ videoId }: { videoId: string }) {
   const audio = useAssessmentAudio();
-  const { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
+  const { recovering, recoveryReason, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
   const [loaded, setLoaded] = useState<LoadedReference | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
@@ -323,14 +323,14 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     const preparation = preparationRef.current;
     const canCount = phase === 'preparing' && cameraStatus === 'ready' && videoStart !== 'starting' && !preparation?.briefing;
     observeAudio({ phase, playing: playing && !!video && !video.paused && !video.seeking && video.readyState >= 3,
-      playingIntro, recovering,
+      playingIntro, recoveryReason,
       countdown: phase === 'paused' ? recoveryCountdown
         : canCount && !needsPlayTap && readiness.sinceMs !== null && !readiness.ready ? readiness.secondsLeft : null,
       preparingFullBody: preparation?.fullBody,
       readinessMessage: canCount ? (needsPlayTap && readiness.ready ? START_VIDEO_PROMPT : readiness.message) : null, buffering,
       interrupted: !!cameraError || !!message?.startsWith('Запуск прерван.'),
       status: live?.status, guidance: feedback?.cameraJoints.length ? feedback.message : null });
-  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message, recovering, recoveryCountdown]);
+  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message, recoveryReason, recoveryCountdown]);
 
   useEffect(() => {
     const hide = () => {

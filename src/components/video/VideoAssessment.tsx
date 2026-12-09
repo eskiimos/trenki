@@ -75,7 +75,7 @@ function AssessedVideo({
   const starting = useRef(false);
   const needsTap = useRef(false);
   const audio = useAssessmentAudio();
-  const { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
+  const { recovering, recoveryReason, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
   const temporalRef = useRef(createTemporalState());
   const smoothingRef = useRef(createFeedbackState());
   const guardRef = useRef(createTrainingGuardState());
@@ -352,13 +352,13 @@ function AssessedVideo({
     if (!opened || !withReference || error || cameraError) return;
     observe({
       phase, playing: phase === 'running' && !buffering, playingIntro: inIntro,
-      countdown: phase === 'paused' ? recoveryCountdown : countdown, recovering,
+      countdown: phase === 'paused' ? recoveryCountdown : countdown, recoveryReason,
       readinessMessage: readiness.message, preparingFullBody: phase === 'preparing',
       buffering, interrupted: !recovering && !!message,
       status: atSegment ? status : undefined,
       guidance: atSegment && feedback?.cameraJoints.length ? feedback.message : null,
     });
-  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, recovering, recoveryCountdown, status, withReference]);
+  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, recovering, recoveryReason, recoveryCountdown, status, withReference]);
 
   const cameraOn = opened && phase !== 'finished';
   const canRetry = cameraOn && !!cameraError;
