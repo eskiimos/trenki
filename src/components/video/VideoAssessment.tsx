@@ -72,10 +72,11 @@ function AssessedVideo({
   const [buffering, setBuffering] = useState(false);
   const bufferingRef = useRef(false);
   const request = useRef<AbortController | null>(null);
+  const briefing = useRef<AbortController | null>(null);
   const starting = useRef(false);
   const needsTap = useRef(false);
   const audio = useAssessmentAudio();
-  const { recovering, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
+  const { recovering, recoveryReason, recoveryCountdown, cancelRecovery, resetRecoveryCountdown, waitForRecovery, recovered } = useTrainingRecovery();
   const temporalRef = useRef(createTemporalState());
   const smoothingRef = useRef(createFeedbackState());
   const guardRef = useRef(createTrainingGuardState());
@@ -156,7 +157,11 @@ function AssessedVideo({
       resetLive();
       if (reason === 'camera') {
         cancelRecovery();
-        if (phaseRef.current === 'preparing') changePhase('ready');
+        if (phaseRef.current === 'preparing') {
+          briefing.current = null;
+          audio.silence();
+          changePhase('ready');
+        }
       }
     },
     onFrame: (frame, timestamp, capture) => {
@@ -166,6 +171,7 @@ function AssessedVideo({
         return;
       }
       if (phaseRef.current === 'preparing') {
+        if (briefing.current) return;
         const next = advanceReadiness(readinessRef.current, checkFullBodyReadiness(frame), timestamp, 'full-body');
         const previous = readinessRef.current;
         readinessRef.current = next;
@@ -232,6 +238,7 @@ function AssessedVideo({
   const close = useCallback(() => {
     request.current?.abort();
     request.current = null;
+    briefing.current = null;
     stopCamera();
     cancelRecovery();
     setAutoResumeMuted(false);
@@ -266,10 +273,19 @@ function AssessedVideo({
       videoRef.current?.pause();
       changePhase('preparing');
       audio.unlock();
+      briefing.current = controller;
+      audio.observe({
+        phase: 'preparing', playing: false, countdown: null, preparingFullBody: true,
+        readinessMessage: null, buffering: false, interrupted: false, guidance: null,
+      }, () => {
+        if (briefing.current === controller) briefing.current = null;
+      });
       void loadVideoAssessment(videoId, assessment, controller.signal).then(data => {
         if (!controller.signal.aborted) setReference(data);
       }).catch((failure: unknown) => {
         if (controller.signal.aborted) return;
+        briefing.current = null;
+        audio.silence();
         setError(failure instanceof Error ? failure.message : 'Не удалось загрузить эталон.');
         changePhase('ready');
       });
@@ -291,6 +307,7 @@ function AssessedVideo({
     if (!opened || !video || !withReference) return;
     const play = () => {
       if (video.paused || phaseRef.current === 'finished') return;
+      briefing.current = null;
       cancelRecovery();
       bufferingRef.current = false;
       setBuffering(false);
@@ -349,16 +366,16 @@ function AssessedVideo({
   const { observe } = audio;
   const countdown = readiness.sinceMs !== null && !readiness.ready ? readiness.secondsLeft : null;
   useEffect(() => {
-    if (!opened || !withReference || error || cameraError) return;
+    if (!opened || !withReference || error || cameraError || briefing.current) return;
     observe({
       phase, playing: phase === 'running' && !buffering, playingIntro: inIntro,
-      countdown: phase === 'paused' ? recoveryCountdown : countdown, recovering,
+      countdown: phase === 'paused' ? recoveryCountdown : countdown, recoveryReason,
       readinessMessage: readiness.message, preparingFullBody: phase === 'preparing',
       buffering, interrupted: !recovering && !!message,
       status: atSegment ? status : undefined,
       guidance: atSegment && feedback?.cameraJoints.length ? feedback.message : null,
     });
-  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, recovering, recoveryCountdown, status, withReference]);
+  }, [atSegment, buffering, cameraError, countdown, error, feedback, inIntro, message, observe, opened, phase, readiness.message, recovering, recoveryReason, recoveryCountdown, status, withReference]);
 
   const cameraOn = opened && phase !== 'finished';
   const canRetry = cameraOn && !!cameraError;
