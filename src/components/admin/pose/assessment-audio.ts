@@ -3,6 +3,7 @@ import type { AudioCue, CoachRecording } from '@/lib/pose/audio-cues';
 const recordingsPath = '/static/coach-voice/v1';
 const initialRecordings: CoachRecording[] = ['prepare', 'count-3', 'count-2', 'count-1', 'intro', 'start', 'return-to-frame', 'resume'];
 const RECORDING_WAIT_MS = 850;
+const AUDIO_UNLOCK_WAIT_MS = 3000;
 
 /** A new cue cancels the previous recording, speech and tones. */
 export class AssessmentAudioPlayer {
@@ -106,7 +107,9 @@ export class AssessmentAudioPlayer {
           this.recordingWait = null;
           if (!buffer || !this.startRecording(context, buffer)) this.playFallback(cue, revision);
         };
-        this.recordingWait = setTimeout(() => finish(null), RECORDING_WAIT_MS);
+        // The briefing and sound check are triggered by a tap and can wait for WebKit to resume audio.
+        const waitMs = cue.recording === 'prepare' || cue.recording === 'sound-test' ? AUDIO_UNLOCK_WAIT_MS : RECORDING_WAIT_MS;
+        this.recordingWait = setTimeout(() => finish(null), waitMs);
         void Promise.all([load, this.resuming]).then(([buffer]) => finish(buffer));
         return;
       }

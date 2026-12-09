@@ -60,6 +60,26 @@ describe('browser assessment audio output', () => {
     } finally { player.dispose(); }
   });
 
+  it('waits for the initial audio unlock while the briefing recording is ready', async () => {
+    vi.useFakeTimers();
+    contextState.value = 'suspended';
+    resume.mockImplementation(() => new Promise(resolve => setTimeout(() => {
+      contextState.value = 'running';
+      resolve();
+    }, 1400)));
+    const player = new AssessmentAudioPlayer(vi.fn());
+    try {
+      player.unlock();
+      player.play({ text: 'Встаньте целиком в кадр.', tone: 'notice', recording: 'prepare' });
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(synthesis.speak).not.toHaveBeenCalled();
+      expect(sources).toHaveLength(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(sources).toHaveLength(1);
+      expect(sources[0]?.start).toHaveBeenCalledOnce();
+    } finally { player.dispose(); vi.useRealTimers(); }
+  });
+
   it('stops a recorded number when visibility is lost', async () => {
     const player = new AssessmentAudioPlayer(vi.fn());
     try {
