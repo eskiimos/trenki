@@ -3,10 +3,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import type { AssessedAngles, AssessmentSideMode, PreparedAssessmentReference } from '@/lib/pose/assessment';
 import { OPPOSITE } from '@/lib/pose/assessment-settings';
+import type { RepeatDestination } from '@/lib/pose/repeat-offer';
 import { prepareRepetitionTemplates } from '@/lib/pose/repetition-assessment';
 import {
   advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSet,
-  interruptRepetitionMotion, recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
+  finishRepetitionSeek, interruptRepetitionMotion, isRepetitionPreroll, prepareRepetitionRetry,
+  recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
   type RepetitionPlan, type RepetitionSetResult, type RepetitionWorkout,
 } from '@/lib/pose/repetition-workout';
 import { playRecoveredVideo } from '@/lib/pose/reference-playback';
@@ -15,6 +17,8 @@ export interface RepetitionVideoControls {
   isWaiting: () => boolean;
   blocksCompletion: () => boolean;
   continueEarly: () => boolean;
+  prepareRepeat: (destination: RepeatDestination) => void;
+  isRepeatPreroll: (positionMs: number) => boolean;
 }
 
 interface Options {
@@ -36,6 +40,7 @@ function readWorkout(workout: RepetitionWorkout) {
     previous: current ? null : Array.from(completed.values()).at(-1) ?? null,
     waiting: current?.waiting ?? false,
     visible: current?.visible ?? null,
+    repeatStartMs: workout.repeat?.segmentStartMs ?? null,
     summary: summarizeRepetitionWorkout(completed.values()),
   };
 }
@@ -67,11 +72,23 @@ export function useRepetitionWorkout(options: Options) {
     refresh();
   }, [refresh]);
 
-  const seek = useCallback(() => {
+  const seek = useCallback((positionMs?: number) => {
     revision.current++;
-    discardRepetitionAttempt(workout.current);
+    discardRepetitionAttempt(workout.current, positionMs);
     refresh();
   }, [refresh]);
+
+  const prepareRepeat = useCallback((destination: RepeatDestination) => {
+    if (!enabled || !plans.size) {
+      seek();
+      return;
+    }
+    revision.current++;
+    prepareRepetitionRetry(workout.current, destination);
+    refresh();
+  }, [enabled, plans.size, refresh, seek]);
+
+  const isRepeatPreroll = useCallback((positionMs: number) => isRepetitionPreroll(workout.current, positionMs), []);
 
   const interrupt = useCallback((unavailable = false) => {
     if (interruptRepetitionMotion(workout.current, unavailable)) refresh();
@@ -111,10 +128,10 @@ export function useRepetitionWorkout(options: Options) {
 
   useEffect(() => {
     if (!controlsRef || !enabled || !plans.size) return;
-    const controls = { isWaiting, blocksCompletion, continueEarly };
+    const controls = { isWaiting, blocksCompletion, continueEarly, prepareRepeat, isRepeatPreroll };
     controlsRef.current = controls;
     return () => { if (controlsRef.current === controls) controlsRef.current = null; };
-  }, [blocksCompletion, continueEarly, controlsRef, enabled, isWaiting, plans.size]);
+  }, [blocksCompletion, continueEarly, controlsRef, enabled, isRepeatPreroll, isWaiting, plans.size, prepareRepeat]);
 
   const observeMedia = useCallback((video: HTMLVideoElement, ended: boolean) => {
     if (document.hidden || video.seeking || (!ended && video.paused)) return;
@@ -140,15 +157,18 @@ export function useRepetitionWorkout(options: Options) {
     };
     const onTime = () => observeMedia(video, false);
     const end = () => observeMedia(video, true);
+    const seeked = () => finishRepetitionSeek(workout.current);
     video.addEventListener('playing', start);
     video.addEventListener('timeupdate', onTime, true);
     video.addEventListener('ended', end, true);
+    video.addEventListener('seeked', seeked, true);
     if (!video.paused) start();
     return () => {
       cancelAnimationFrame(animationFrame);
       video.removeEventListener('playing', start);
       video.removeEventListener('timeupdate', onTime, true);
       video.removeEventListener('ended', end, true);
+      video.removeEventListener('seeked', seeked, true);
       playbackRevision.current++;
     };
   }, [enabled, observeMedia, plans.size, videoRef]);
@@ -175,7 +195,7 @@ export function useRepetitionWorkout(options: Options) {
     if (attempt.waiting && attempt.result.count >= attempt.result.target) continueEarly();
   }, [continueEarly, planAt, refresh, side]);
 
-  return { view, planAt, sample, isWaiting, blocksCompletion, continueEarly, interrupt, seek, reset, finish };
+  return { view, planAt, sample, isWaiting, blocksCompletion, continueEarly, prepareRepeat, isRepeatPreroll, interrupt, seek, reset, finish };
 }
 
 export const repetitionScore = (result: RepetitionSetResult) =>

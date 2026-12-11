@@ -104,14 +104,9 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const introEndMs = hasTrackedSegments ? (segments[0]?.startMs ?? 0) : 0;
   const playingIntro = phase === 'running' && positionMs < introEndMs;
   const currentSegment = trackedSegmentAt(positionMs);
-  const readinessSettings = (ms: number) => {
-    const segment = segments.find((segment) => segment.endMs > ms && segment.assessment?.enabled !== false)
-      ?? segments.find((segment) => segment.assessment?.enabled !== false);
-    return segment?.assessment ?? assessmentPreset();
-  };
   const {
     view: repetitionView, planAt, sample: sampleRepetitions, isWaiting: waitingForRepetitions, continueEarly,
-    interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
+    prepareRepeat, isRepeatPreroll, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
   } = useRepetitionWorkout({
     reference: prepared, enabled: hasTrackedSegments, side: sideMode, videoRef: trainerRef,
     onHeldSetFinished: startMs => { completedHeldSet.current = startMs; setMessage(null); changePhase('running'); },
@@ -119,7 +114,14 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     onResumeMuted: () => setAutoResumeMuted(true),
     onResumeBlocked: () => { changePhase('paused'); setMessage('Нажмите «Продолжить», чтобы запустить видео.'); },
   });
+  const readinessSettings = (ms: number) => {
+    const preparationMs = Math.max(ms, repetitionView.repeatStartMs ?? 0);
+    const segment = segments.find((segment) => segment.endMs > preparationMs && segment.assessment?.enabled !== false)
+      ?? segments.find((segment) => segment.assessment?.enabled !== false);
+    return segment?.assessment ?? assessmentPreset();
+  };
   const repetitionPlan = planAt(currentSegment?.startMs);
+  const preparingRepeat = phase !== 'finished' && repetitionView.repeatStartMs !== null && positionMs < repetitionView.repeatStartMs;
   const trackingActive = hasTrackedSegments && (phase === 'preparing' || playingIntro || repetitionView.waiting || (phase !== 'finished' && !!currentSegment));
   const clearReadiness = useCallback(() => { const next = initialReadiness(); readinessRef.current = next; setReadiness(next); }, []);
 
@@ -192,6 +194,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       // The playback clock is sampled when the camera image is captured,
       // before asynchronous Worker processing or a seek/pause can change it.
       const mediaMs = capture.mediaMs;
+      if (isRepeatPreroll(mediaMs)) return;
       const segment = trackedSegmentAt(mediaMs);
       if (!segment) return;
       const settings = segment.assessment ?? assessmentPreset();
@@ -440,7 +443,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         }
       }
       trackedBeforeRef.current = tracked;
-      if (!waitingForRepetitions()) {
+      if (!waitingForRepetitions() && !isRepeatPreroll(ms)) {
         const playing = phaseRef.current === 'running' && !video.paused && !video.seeking && !bufferingRef.current;
         const completedSetStartMs = playing ? completedHeldSet.current ?? undefined : undefined;
         if (completedSetStartMs !== undefined) completedHeldSet.current = null;
@@ -556,16 +559,17 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     if (preparation.openedCamera) void startCamera();
   };
 
-  const seekTraining = (targetMs: number, repeating = false) => {
+  const seekTraining = (targetMs: number, repeatStartMs?: number) => {
     const video = trainerRef.current;
     if (!video || !loaded || video.readyState < 1) return;
-    seekRepetitions();
+    const destination = clampReferenceSeek(targetMs, loaded.doc?.durationMs ?? loaded.detail.video.duration * 1000, video.duration);
+    if (repeatStartMs === undefined) seekRepetitions();
+    else prepareRepeat({ seekToMs: destination, segmentStartMs: repeatStartMs });
     pause(); resetScore(); clearReadiness();
     changePhase('paused');
-    const destination = clampReferenceSeek(targetMs, loaded.doc?.durationMs ?? loaded.detail.video.duration * 1000, video.duration);
     video.currentTime = destination / 1000;
     setPositionMs(destination);
-    setMessage(repeating ? 'Повтор подхода: возвращаемся к подготовке. Оценка считается заново.' : 'Перемотка назад: оценка считается заново.');
+    setMessage(repeatStartMs !== undefined ? 'Повтор подхода: возвращаемся к подготовке. Оценка считается заново.' : 'Перемотка назад: оценка считается заново.');
     void start();
   };
 
@@ -585,6 +589,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const statusText = phase === 'finished' ? 'Тест завершён'
     : phase === 'paused' ? 'Пауза'
     : buffering && phase === 'running' ? 'Видео загружается — оценка на паузе'
+    : phase === 'running' && preparingRepeat ? 'Подготовьтесь к повтору подхода.'
     : playingIntro ? 'Вступление. Оценка начнётся на первом рабочем отрезке.'
     : phase === 'running' && !currentSegment ? 'Теория или отдых — биомеханика и оценка отключены'
     : phase === 'running' && repetitionPlan ? 'Выполняйте повторения в своём темпе.'
@@ -652,7 +657,11 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
           }}
           onPlaying={() => { markBuffering(false); if (phaseRef.current === 'running') setPlaying(true); }}
           onRateChange={() => { captureRevisionRef.current++; clearTracking(); }}
-          onSeeking={() => { seekRepetitions(); cancelRecovery(); captureRevisionRef.current++; clearReadiness(); resetScore(); setMessage('После перемотки оценка считается заново'); }}
+          onSeeking={event => {
+            seekRepetitions(event.currentTarget.currentTime * 1000);
+            cancelRecovery(); captureRevisionRef.current++; clearReadiness(); resetScore();
+            setMessage('После перемотки оценка считается заново');
+          }}
           onEnded={() => finish(true)}
         />
         <canvas ref={trainerCanvasRef} style={overlayStyle} />
@@ -671,7 +680,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       </VideoPanel>}
     </div>
 
-    {(repetitionPlan || repetitionView.waiting || !currentSegment || phase === 'finished') && (repetitionView.active || repetitionView.previous) && (
+    {!preparingRepeat && (repetitionPlan || repetitionView.waiting || !currentSegment || phase === 'finished') && (repetitionView.active || repetitionView.previous) && (
       <AdminCard><RepetitionProgress view={repetitionView} finished={phase === 'finished'} onContinue={continueEarly} /></AdminCard>
     )}
     <div className={styles.focusScore}>
@@ -694,7 +703,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       <AdminButton tone="secondary" icon={RotateCcw} disabled={phase === 'preparing' || positionMs <= 0} onClick={() => seekTraining((trainerRef.current?.currentTime ?? 0) * 1000 - 10000)}>Назад на 10 секунд</AdminButton>
       {repeatOffer && <div className={styles.repeatOffer} role="status" data-testid="repeat-offer">
         <span>Повторить подход?</span>
-        <AdminButton onClick={() => seekTraining(repeatOffer.seekToMs, true)}>Повторить подход</AdminButton>
+        <AdminButton onClick={() => seekTraining(repeatOffer.seekToMs, repeatOffer.segmentStartMs)}>Повторить подход</AdminButton>
         <AdminButton tone="secondary" onClick={() => { resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); }}>Не сейчас</AdminButton>
       </div>}
       {!focusMode && cameraStatus !== 'off' && <AdminButton tone="secondary" icon={CameraOff} onClick={() => { seekRepetitions(); pause(); stopCamera(); clearReadiness(); }}>Выключить камеру</AdminButton>}

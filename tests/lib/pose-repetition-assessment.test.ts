@@ -3,7 +3,8 @@ import type { AssessedAngles, PreparedAssessmentReference } from '@/lib/pose/ass
 import { ASSESSMENT_ANGLES, assessmentPreset } from '@/lib/pose/assessment-settings';
 import { createRepetitionCounter, observeRepetition, prepareRepetitionTemplates, type RepetitionTemplate } from '@/lib/pose/repetition-assessment';
 import {
-  advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSet,
+  advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSeek, finishRepetitionSet,
+  isRepetitionPreroll, prepareRepetitionRetry,
   recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
 } from '@/lib/pose/repetition-workout';
 import { bindRepetitionSource, repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
@@ -88,6 +89,48 @@ describe('self-paced repetitions', () => {
   it('falls back to the timed matcher for still or multi-cycle templates', () => {
     expect(prepareRepetitionTemplates(reference(SAMPLE.map(() => .1))).size).toBe(0);
     expect(prepareRepetitionTemplates(reference([0, .15, .55, 1, 1, .5, .15, 0, .15, .55, 1, 1, .5, .15, 0, 0])).size).toBe(0);
+  });
+
+  it('keeps earlier work outside a selected repeat even when preparation begins inside that work', () => {
+    const session = createRepetitionWorkout();
+    const template = getTemplate();
+    const first = { segment, template, target: 2 };
+    const next = {
+      segment: { ...segment, startMs: 6000, endMs: 10000, repetitions: { targetCount: 2, sampleStartMs: 6500, sampleEndMs: 8000 } },
+      template,
+      target: 2,
+    };
+    prepareRepetitionRetry(session, { seekToMs: 1700, segmentStartMs: next.segment.startMs });
+    discardRepetitionAttempt(session, 1700);
+    discardRepetitionAttempt(session, 1710);
+    finishRepetitionSeek(session);
+
+    expect(isRepetitionPreroll(session, 5500)).toBe(true);
+    startRepetitionSet(session, first);
+    expect(session.current).toBeNull();
+    expect(advanceRepetitionPlayback(session, 6000, 10000, 1, false)).toBe('unchanged');
+    expect(isRepetitionPreroll(session, 6000)).toBe(false);
+    startRepetitionSet(session, next);
+    expect(session.current?.plan.segment.startMs).toBe(6000);
+
+    // A later manual rewind to the same point should assess the exercise there.
+    discardRepetitionAttempt(session, 1700);
+    expect(isRepetitionPreroll(session, 1700)).toBe(false);
+    startRepetitionSet(session, first);
+    expect(session.current?.plan.segment.startMs).toBe(1000);
+  });
+
+  it('keeps the previous result if a repeated set is abandoned before it finishes', () => {
+    const session = createRepetitionWorkout();
+    const plan = { segment, template: getTemplate(), target: 2 };
+    startRepetitionSet(session, plan);
+    SAMPLE.forEach((value, i) => recordRepetitionFrame(session, angles(value), i * 100, 'same', true));
+    finishRepetitionSet(session);
+    discardRepetitionAttempt(session);
+    startRepetitionSet(session, plan);
+    expect(session.current?.result.count).toBe(0);
+    discardRepetitionAttempt(session);
+    expect(summarizeRepetitionWorkout(session.completed.values())).toMatchObject({ target: 2, count: 1, sets: 1 });
   });
 
   it('can finish on the camera while the player is paused before the native end', () => {

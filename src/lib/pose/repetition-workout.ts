@@ -1,5 +1,6 @@
 import type { AssessedAngles, AssessmentSideMode } from './assessment';
 import { createRepetitionCounter, observeRepetition, type RepetitionCounter, type RepetitionTemplate } from './repetition-assessment';
+import type { RepeatDestination } from './repeat-offer';
 import type { Segment } from './segments';
 
 export interface RepetitionPlan {
@@ -29,15 +30,16 @@ export interface RepetitionWorkout {
   current: Attempt | null;
   completed: Map<number, RepetitionSetResult>;
   releasedStartMs: number | null;
+  repeat: (RepeatDestination & { seeking: boolean }) | null;
 }
 
 export const createRepetitionWorkout = (): RepetitionWorkout => ({
-  current: null, completed: new Map(), releasedStartMs: null,
+  current: null, completed: new Map(), releasedStartMs: null, repeat: null,
 });
 
 export function startRepetitionSet(workout: RepetitionWorkout, plan: RepetitionPlan): void {
-  if (workout.current || workout.releasedStartMs === plan.segment.startMs) return;
-  workout.completed.delete(plan.segment.startMs);
+  if (workout.current || workout.releasedStartMs === plan.segment.startMs
+    || isRepetitionPreroll(workout, plan.segment.startMs)) return;
   workout.current = {
     plan, counter: createRepetitionCounter(), waiting: false, visible: null,
     result: { startMs: plan.segment.startMs, target: plan.target, count: 0, scored: 0, scoreTotal: 0, lastScore: null },
@@ -65,15 +67,35 @@ export function recordRepetitionFrame(
 export function finishRepetitionSet(workout: RepetitionWorkout): RepetitionSetResult | null {
   const attempt = workout.current;
   if (!attempt) return null;
+  workout.completed.delete(attempt.result.startMs);
   workout.completed.set(attempt.result.startMs, attempt.result);
   workout.releasedStartMs = attempt.result.startMs;
   workout.current = null;
   return attempt.result;
 }
 
-export function discardRepetitionAttempt(workout: RepetitionWorkout): void {
+export function discardRepetitionAttempt(workout: RepetitionWorkout, positionMs?: number): void {
   workout.current = null;
   workout.releasedStartMs = null;
+  const repeat = workout.repeat;
+  // A browser can emit several seeking events for the same requested destination.
+  if (!repeat?.seeking || positionMs === undefined || Math.abs(positionMs - repeat.seekToMs) > 100) {
+    workout.repeat = null;
+  }
+}
+
+export function prepareRepetitionRetry(workout: RepetitionWorkout, destination: RepeatDestination): void {
+  discardRepetitionAttempt(workout);
+  workout.repeat = { ...destination, seeking: true };
+}
+
+export function finishRepetitionSeek(workout: RepetitionWorkout): void {
+  if (workout.repeat) workout.repeat.seeking = false;
+}
+
+export function isRepetitionPreroll(workout: RepetitionWorkout, positionMs: number): boolean {
+  const repeat = workout.repeat;
+  return !!repeat && positionMs < repeat.segmentStartMs;
 }
 
 export function interruptRepetitionMotion(workout: RepetitionWorkout, unavailable: boolean): boolean {

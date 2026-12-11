@@ -4,15 +4,17 @@ import { parseSegmentRepeat } from './coaching-settings';
 /** A structural contract keeps historical segments without repeat settings compatible. */
 export type RepeatableSegment = Segment;
 
-export interface RepeatOffer {
-  segmentIndex: number;
+export interface RepeatDestination {
   seekToMs: number;
+  segmentStartMs: number;
+}
+export interface RepeatOffer extends RepeatDestination {
+  segmentIndex: number;
   shownAtMs: number;
   expiresAtMs: number;
 }
-interface PendingOffer {
+interface PendingOffer extends RepeatDestination {
   segmentIndex: number;
-  seekToMs: number;
   dueAtMs: number;
   durationMs: number;
   signature: string;
@@ -77,7 +79,7 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
   if (completedIndex !== null && completed && crossed && tracked(completed) && repeatIsValid(completed)) {
     const rules = completed.repeat!;
     state.pending = {
-      segmentIndex: completedIndex, seekToMs: rules.seekToMs,
+      segmentIndex: completedIndex, segmentStartMs: completed.startMs, seekToMs: rules.seekToMs,
       dueAtMs: nowMs + rules.promptDelayMs, durationMs: rules.promptDurationMs,
       signature: signature(completed), shownAtMs: null,
     };
@@ -96,5 +98,8 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
   pending.shownAtMs ??= nowMs;
   const expiresAtMs = pending.shownAtMs + pending.durationMs;
   if (nowMs >= expiresAtMs) { state.pending = null; return null; }
-  return { segmentIndex: pending.segmentIndex, seekToMs: pending.seekToMs, shownAtMs: pending.shownAtMs, expiresAtMs };
+  return {
+    segmentIndex: pending.segmentIndex, segmentStartMs: pending.segmentStartMs, seekToMs: pending.seekToMs,
+    shownAtMs: pending.shownAtMs, expiresAtMs,
+  };
 }

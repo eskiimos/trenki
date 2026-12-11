@@ -100,7 +100,7 @@ function AssessedVideo({
   const withReference = assessment.kind === 'reference';
   const {
     view: repetitionView, planAt, sample: sampleRepetitions, isWaiting: waitingForRepetitions, blocksCompletion,
-    continueEarly, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
+    continueEarly, isRepeatPreroll, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
   } = useRepetitionWorkout({
     reference: reference?.prepared ?? null, enabled: opened, side: SIDE, videoRef, controlsRef: repetitionControls,
     onHeldSetFinished,
@@ -111,6 +111,7 @@ function AssessedVideo({
   const atSegment = reference?.prepared.segments.find(segment =>
     segment.assessment?.enabled !== false && position * 1000 >= segment.startMs && position * 1000 < segment.endMs);
   const repetitionPlan = planAt(atSegment?.startMs);
+  const preparingRepeat = phase !== 'finished' && repetitionView.repeatStartMs !== null && position * 1000 < repetitionView.repeatStartMs;
   const firstWork = reference?.prepared.segments.find(segment => segment.assessment?.enabled !== false);
   const inIntro = !!firstWork && position * 1000 < firstWork.startMs;
 
@@ -206,6 +207,7 @@ function AssessedVideo({
       }
       if (video.ended) return;
       const { mediaMs, rate } = capture;
+      if (isRepeatPreroll(mediaMs)) return;
       const segment = reference.prepared.segments.find(part =>
         part.assessment?.enabled !== false && mediaMs >= part.startMs && mediaMs < part.endMs);
       if (!segment) return;
@@ -371,7 +373,7 @@ function AssessedVideo({
       if (phaseRef.current === 'running' && !video.ended) changePhase('paused');
     };
     const seek = () => {
-      seekRepetitions();
+      seekRepetitions(video.currentTime * 1000);
       cancelRecovery();
       resetFraming();
       resetLive();
@@ -427,7 +429,8 @@ function AssessedVideo({
     hint = message ?? (cameraStatus === 'loading' ? 'Включаю камеру…' : 'Камера покажет ваши движения.');
   }
   if (withReference && phase === 'running' && reference) {
-    hint = buffering ? 'Видео загружается' : repetitionPlan ? 'Выполняйте повторения в своём темпе.'
+    hint = buffering ? 'Видео загружается' : preparingRepeat ? 'Подготовьтесь к повтору подхода.'
+      : repetitionPlan ? 'Выполняйте повторения в своём темпе.'
       : atSegment ? feedback?.message ?? 'Распознаю движения…' : 'Оценка начнётся на рабочем отрезке.';
   }
   if (preparing) {
@@ -455,12 +458,12 @@ function AssessedVideo({
 
   const feedbackPanel = (
     <>
-      {(repetitionView.active || repetitionView.previous) && (repetitionPlan || repetitionView.waiting || !atSegment || phase === 'finished') && (
+      {!preparingRepeat && (repetitionView.active || repetitionView.previous) && (repetitionPlan || repetitionView.waiting || !atSegment || phase === 'finished') && (
         <div className={fullscreen ? (repetitionView.waiting ? 'pointer-events-auto text-sm' : 'text-sm') : 'mt-1.5 text-sm'}>
           <RepetitionProgress view={repetitionView} finished={phase === 'finished'} onContinue={continueEarly} />
         </div>
       )}
-      {cameraOn && withReference && reference && !problem && !repetitionPlan && !repetitionView.waiting && (
+      {cameraOn && withReference && reference && !problem && !preparingRepeat && !repetitionPlan && !repetitionView.waiting && (
         <div className={`flex flex-wrap gap-x-4 ${fullscreen ? 'text-sm' : 'mt-1.5 text-xs'}`}>
           <span className="flex items-baseline gap-1.5">Сходство
             <strong className={`tabular-nums text-brand ${fullscreen ? 'text-3xl font-extrabold leading-none' : ''}`}>{formatScore(liveScore)}</strong>

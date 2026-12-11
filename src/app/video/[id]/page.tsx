@@ -1106,12 +1106,15 @@ export default function VideoPage({ params }: VideoPageProps) {
   };
 
   // Перемотка на 10 секунд назад
-  const rewindTo = (target: number, resume = false) => {
+  const rewindTo = (target: number, resume = false, repeatStartMs?: number) => {
     const video = videoRef.current;
     if (!video || repeatPlayback.completing || (fromWorkout && videoCompletedRef.current)) return;
     const at = Math.max(0, Math.min(video.currentTime, target));
     if (!Number.isFinite(at)) return;
     repeatPlayback.onSeek();
+    if (repeatStartMs !== undefined) {
+      repetitionControls.current?.prepareRepeat({ seekToMs: at * 1000, segmentStartMs: repeatStartMs });
+    }
     resumeAfterSeekRef.current = resume || !video.paused;
     seekIntentRef.current = { kind: 'rewind', fromSec: video.currentTime, targetSec: at, issuedAtMs: performance.now() };
     video.currentTime = at;
@@ -1918,7 +1921,7 @@ export default function VideoPage({ params }: VideoPageProps) {
                   <p className="mb-2 text-sm font-bold">{repeatPlayback.offer ? 'Повторить подход?' : 'Подход завершён'}</p>
                   <div className="flex flex-wrap gap-2">
                     {repeatPlayback.offer && <button type="button" className="min-h-11 rounded-full bg-[#A1FF4A] px-4 py-2 text-sm font-bold text-[#060919]"
-                      onClick={() => { const target = repeatPlayback.acceptRepeat(); if (target !== null) rewindTo(target / 1000, true); }}>Повторить подход</button>}
+                      onClick={() => { const target = repeatPlayback.acceptRepeat(); if (target) rewindTo(target.seekToMs / 1000, true, target.segmentStartMs); }}>Повторить подход</button>}
                     <button type="button" className="min-h-11 rounded-full border border-white/30 px-4 py-2 text-sm font-bold"
                       onClick={repeatPlayback.dismiss}>{repeatPlayback.waitingAtEnd ? 'Продолжить' : 'Не сейчас'}</button>
                   </div>

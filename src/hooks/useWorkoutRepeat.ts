@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { advanceRepeatOffer, createRepeatOfferState, resetRepeatOffers, type RepeatOffer } from '@/lib/pose/repeat-offer';
+import { advanceRepeatOffer, createRepeatOfferState, resetRepeatOffers, type RepeatDestination, type RepeatOffer } from '@/lib/pose/repeat-offer';
 import type { RepetitionVideoControls } from '@/components/admin/pose/useRepetitionWorkout';
 import type { PlaybackRepeatSegment } from '@/lib/training/repeat-settings';
 
@@ -57,14 +57,16 @@ export function useWorkoutRepeat({ videoRef, mediaKey, segments, enabled, onEndR
   const observe = useCallback(() => {
     const video = videoRef.current;
     if (!video || video.seeking || !Number.isFinite(video.currentTime)) return;
-    if (document.visibilityState === 'hidden' || repetitionControls?.current?.isWaiting()
-      || (video.ended && repetitionControls?.current?.blocksCompletion())) return;
+    const controls = repetitionControls?.current;
+    const mediaMs = Math.round(video.currentTime * 1000);
+    if (document.visibilityState === 'hidden' || controls?.isWaiting()
+      || (video.ended ? controls?.blocksCompletion() : controls?.isRepeatPreroll(mediaMs))) return;
     if (video.paused && !video.ended && completedSet.current !== null) return;
     const completedSetStartMs = completedSet.current ?? undefined;
     completedSet.current = null;
     if (video.ended) naturalEnd.current = true;
     const next = advanceRepeatOffer(state.current, {
-      segments, mediaMs: Math.round(video.currentTime * 1000), nowMs: performance.now(),
+      segments, mediaMs, nowMs: performance.now(),
       playing: !video.paused && !video.ended, ended: naturalEnd.current,
       enabled, playbackRate: video.playbackRate, completedSetStartMs,
     });
@@ -130,11 +132,11 @@ export function useWorkoutRepeat({ videoRef, mediaKey, segments, enabled, onEndR
     committedEnd.current = false;
     commitEnd();
   }, [commitEnd]);
-  const acceptRepeat = useCallback((): number | null => {
+  const acceptRepeat = useCallback((): RepeatDestination | null => {
     const pending = state.current.pending;
     if (committedEnd.current || !pending || pending.shownAtMs === null
       || performance.now() >= pending.shownAtMs + pending.durationMs) return null;
-    const target = pending.seekToMs;
+    const target = { seekToMs: pending.seekToMs, segmentStartMs: pending.segmentStartMs };
     clear();
     return target;
   }, [clear]);
