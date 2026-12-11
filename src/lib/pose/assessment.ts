@@ -119,7 +119,7 @@ export function assessmentAngles(frame: number[]): AssessedAngles {
 export function prepareAssessmentReference(doc: PoseReferenceDoc, segments: Segment[]): PreparedAssessmentReference {
   const error = validateReferenceDoc(doc);
   if (error) throw new Error(`Неверный эталон: ${error}`);
-  const normalized = parseSegments(segments, doc.durationMs);
+  const normalized = parseSegments(segments, doc.durationMs, { discardOutOfBoundsSamples: true });
   if (!normalized) throw new Error('Неверная разметка рабочих отрезков');
   return {
     durationMs: doc.durationMs,

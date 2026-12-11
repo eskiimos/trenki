@@ -6,9 +6,9 @@ import { OPPOSITE } from '@/lib/pose/assessment-settings';
 import type { RepeatDestination } from '@/lib/pose/repeat-offer';
 import { prepareRepetitionTemplates } from '@/lib/pose/repetition-assessment';
 import {
-  advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSet,
+  observeRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSet,
   finishRepetitionSeek, interruptRepetitionMotion, isRepetitionPreroll, prepareRepetitionRetry,
-  recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
+  recordRepetitionFrame, summarizeRepetitionWorkout,
   type RepetitionPlan, type RepetitionSetResult, type RepetitionWorkout,
 } from '@/lib/pose/repetition-workout';
 import { playRecoveredVideo } from '@/lib/pose/reference-playback';
@@ -27,7 +27,7 @@ interface Options {
   side: AssessmentSideMode;
   videoRef: RefObject<HTMLVideoElement | null>;
   controlsRef?: RefObject<RepetitionVideoControls | null>;
-  onHeldSetFinished: (startMs: number) => void;
+  onRepetitionSetFinished: (startMs: number) => void;
   onDeferredEnd: () => void;
   onResumeMuted: () => void;
   onResumeBlocked: () => void;
@@ -113,7 +113,7 @@ export function useRepetitionWorkout(options: Options) {
     if (!video || !isWaiting() || video.seeking || document.hidden) return false;
     const result = finishRepetitionSet(workout.current)!;
     refresh();
-    callbacks.current.onHeldSetFinished(result.startMs);
+    callbacks.current.onRepetitionSetFinished(result.startMs);
     if (video.ended || (Number.isFinite(video.duration) && video.currentTime >= video.duration)) {
       callbacks.current.onDeferredEnd();
     } else {
@@ -135,11 +135,13 @@ export function useRepetitionWorkout(options: Options) {
 
   const observeMedia = useCallback((video: HTMLVideoElement, ended: boolean) => {
     if (document.hidden || video.seeking || (!ended && video.paused)) return;
-    const result = advanceRepetitionPlayback(workout.current, video.currentTime * 1000, video.duration * 1000, video.playbackRate, ended);
+    const result = observeRepetitionPlayback(workout.current, plans.values(), video.currentTime * 1000, video.duration * 1000, video.playbackRate, ended);
     if (result === 'unchanged') return;
     refresh();
     if (result === 'waiting' && !ended) video.pause();
-  }, [refresh]);
+    const releasedStartMs = workout.current.releasedStartMs;
+    if (result === 'finished' && releasedStartMs !== null) callbacks.current.onRepetitionSetFinished(releasedStartMs);
+  }, [plans, refresh]);
 
   useEffect(() => {
     if (!enabled || !plans.size) return;
@@ -178,22 +180,13 @@ export function useRepetitionWorkout(options: Options) {
 
   const sample = useCallback((segmentStartMs: number | undefined, angles: AssessedAngles, timeMs: number) => {
     const state = workout.current;
-    if (!state.current?.waiting) {
-      const plan = planAt(segmentStartMs);
-      if (!plan) return;
-      if (state.current && state.current.plan.segment.startMs !== plan.segment.startMs) return;
-      if (!state.current) {
-        startRepetitionSet(state, plan);
-        if (!state.current) return;
-        refresh();
-      }
-    }
-    const attempt = state.current!;
+    const attempt = state.current;
+    if (!attempt || (!attempt.waiting && attempt.plan.segment.startMs !== segmentStartMs)) return;
     const joint = attempt.plan.template.key;
     const visible = angles[side === 'opposite' ? OPPOSITE[joint] : joint] !== null;
     if (recordRepetitionFrame(state, angles, timeMs, side, visible)) refresh();
     if (attempt.waiting && attempt.result.count >= attempt.result.target) continueEarly();
-  }, [continueEarly, planAt, refresh, side]);
+  }, [continueEarly, refresh, side]);
 
   return { view, planAt, sample, isWaiting, blocksCompletion, continueEarly, prepareRepeat, isRepeatPreroll, interrupt, seek, reset, finish };
 }

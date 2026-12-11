@@ -8,6 +8,7 @@ import { gzipSync } from 'node:zlib';
 import { prisma } from '../src/lib/prisma';
 import type { PoseReferenceJob, Prisma } from '../src/generated/prisma';
 import { downloadObjectToFile, getS3Config, headObjectSize, putObjectBuffer } from '../src/lib/s3';
+import { removeUnreferencedReferenceFrames } from '../src/lib/pose/reference-storage';
 import { referenceSource } from '../src/lib/pose/reference-source';
 import { repetitionSourceFingerprint } from '../src/lib/pose/reference-repetitions';
 import { keepRepetitionSegments } from '../src/lib/pose/repetition-segments';
@@ -67,14 +68,15 @@ async function isCurrent(job: PoseReferenceJob): Promise<boolean> {
 export async function commitPoseResult(job: PoseReferenceJob, framesUrl: string, doc: PoseReferenceDoc) {
   const summary = summarizeReference(doc);
   const detected = detectSegments(doc.frames, doc.durationMs);
-  return prisma.$transaction(async (tx) => {
+  let supersededUrl: string | undefined;
+  const applied = await prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM videos WHERE id = ${job.videoId} FOR UPDATE`;
     // Lock the lease as well: cancellation/retry and completion serialize.
     await tx.$queryRaw`SELECT id FROM pose_reference_jobs WHERE id = ${job.id} FOR UPDATE`;
     const owned = await tx.poseReferenceJob.findFirst({ where: leaseWhere(job) });
     if (!owned) return false;
     const video = await tx.video.findUnique({ where: { id: job.videoId }, select: {
-      videoUrl: true, poseReference: { select: { updatedAt: true, segments: true } },
+      videoUrl: true, poseReference: { select: { updatedAt: true, segments: true, framesUrl: true } },
     } });
     if (video?.videoUrl !== job.sourceUrl || !referenceSnapshotMatches(job.referenceUpdatedAt, video.poseReference?.updatedAt ?? null)) {
       await tx.poseReferenceJob.update({ where: { id: job.id }, data: { status: 'CANCELED', runToken: null,
@@ -82,6 +84,7 @@ export async function commitPoseResult(job: PoseReferenceJob, framesUrl: string,
       return false;
     }
     const segments = keepRepetitionSegments(detected, video.poseReference?.segments, doc.durationMs, repetitionSourceFingerprint(video.videoUrl));
+    supersededUrl = video.poseReference?.framesUrl;
     const data = { framesUrl, framesEncoding: 'json-gzip', formatVersion: POSE_REFERENCE_FORMAT,
       model: doc.model, fps: doc.fps, ...summary, segments: segments as unknown as Prisma.InputJsonValue };
     await tx.poseReference.upsert({ where: { videoId: job.videoId }, create: { videoId: job.videoId, ...data }, update: data });
@@ -89,6 +92,8 @@ export async function commitPoseResult(job: PoseReferenceJob, framesUrl: string,
       finishedAt: new Date(), heartbeatAt: new Date(), runToken: null, error: null } });
     return true;
   });
+  if (applied && supersededUrl) await removeUnreferencedReferenceFrames(job.videoId, supersededUrl);
+  return applied;
 }
 
 export async function processPoseJob(job: PoseReferenceJob): Promise<void> {
@@ -150,15 +155,20 @@ export async function processPoseJob(job: PoseReferenceJob): Promise<void> {
     const invalid = validateReferenceDoc(doc);
     if (invalid) throw new PermanentFailure(invalid);
     if (summarizeReference(doc).detectedRatio === 0) throw new PermanentFailure('Человек не найден ни в одном кадре. Проверьте видео.');
-    const gzip = gzipSync(JSON.stringify(doc), { level: 6 });
+    const gzip = gzipSync(JSON.stringify({ ...doc, sourceFingerprint: repetitionSourceFingerprint(job.sourceUrl) }), { level: 6 });
     if (gzip.length > MAX_REFERENCE_GZIP_BYTES) throw new PermanentFailure('Сжатый эталон превышает допустимый размер');
     signal.throwIfAborted();
     const key = referenceAttemptKey(job.videoId, job.runToken!);
     await putObjectBuffer(key, gzip, 'application/gzip');
-    signal.throwIfAborted();
-    const applied = await commitPoseResult(job, `s3://${key}`, doc);
-    logger.info('pose worker result', { jobId: job.id, videoId: job.videoId, applied, ...summarizeReference(doc) });
-    // Unique abandoned objects are retained on uncertain commits; never delete a possibly referenced object.
+    const framesUrl = `s3://${key}`;
+    let applied = false;
+    try {
+      signal.throwIfAborted();
+      applied = await commitPoseResult(job, framesUrl, doc);
+      logger.info('pose worker result', { jobId: job.id, videoId: job.videoId, applied, ...summarizeReference(doc) });
+    } finally {
+      if (!applied) await removeUnreferencedReferenceFrames(job.videoId, framesUrl);
+    }
   } catch (error) {
     if (shuttingDown.signal.aborted) {
       await prisma.poseReferenceJob.updateMany({ where: leaseWhere(job), data: { heartbeatAt: new Date(0) } }).catch(() => {});

@@ -15,6 +15,7 @@ import { effectiveVideoTrackingEnabled, isTheoryVideo } from '@/lib/pose/coachin
 interface Detail {
   video: { id: string; title: string; duration: number; trainer: { name: string; lastName: string } | null; tags?: string[]; poseTrackingEnabled?: boolean | null; updatedAt?: string };
   sourceUrl: string;
+  sourceFingerprint: string;
   playbackUrl: string;
   reference: {
     model: string;
@@ -142,10 +143,11 @@ export default function PoseReferencePage({ params }: { params: Promise<{ videoI
             </div>
           </AdminCard>
           <ReferenceViewer
-            key={ref.updatedAt}
+            key={ref.updatedAt + data.sourceFingerprint}
             videoId={videoId}
             playbackUrl={data.playbackUrl}
             durationMs={Math.round(ref.durationSec * 1000)}
+            sourceFingerprint={data.sourceFingerprint}
             segments={ref.segments ?? []}
             updatedAt={ref.updatedAt}
             trackingEnabled={trackingEnabled}
@@ -169,6 +171,7 @@ export default function PoseReferencePage({ params }: { params: Promise<{ videoI
           <ReferenceProcessor
             videoId={videoId}
             sourceUrl={data.sourceUrl}
+            sourceFingerprint={data.sourceFingerprint}
             onDone={() => {
               setReprocess(false);
               void load();

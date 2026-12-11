@@ -40,7 +40,7 @@ export interface RepeatOfferInput {
   playbackRate?: number;
   /** True only for a natural video end, not manual finish. Keeps a last-set offer alive. */
   ended?: boolean;
-  /** A set that reached its video boundary and finished while the video was paused. */
+  /** A repetition set released at its video boundary. */
   completedSetStartMs?: number;
 }
 
@@ -69,14 +69,15 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
       && (input.ended && videoElapsed === 0 || Math.abs(videoElapsed - elapsed * rate) <= 350);
     if (!continuous) resetRepeatOffers(state);
   }
-  // Ordinary offers require a continuous crossing; a held set has already reached its boundary.
+  // Ordinary offers require a continuous crossing. A released repetition set already reached its boundary.
   const completedIndex = input.completedSetStartMs === undefined
     ? state.activeIndex
     : segments.findIndex(segment => segment.startMs === input.completedSetStartMs);
   const completed = completedIndex === null ? undefined : segments[completedIndex];
   const crossed = input.completedSetStartMs !== undefined
     || (completed && state.previous && state.previous.mediaMs < completed.endMs && mediaMs >= completed.endMs);
-  if (completedIndex !== null && completed && crossed && tracked(completed) && repeatIsValid(completed)) {
+  if (completedIndex !== null && completed && crossed && tracked(completed) && repeatIsValid(completed)
+    && (state.pending?.segmentIndex !== completedIndex || state.pending.signature !== signature(completed))) {
     const rules = completed.repeat!;
     state.pending = {
       segmentIndex: completedIndex, segmentStartMs: completed.startMs, seekToMs: rules.seekToMs,

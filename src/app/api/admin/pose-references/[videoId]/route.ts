@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { gunzipSync } from 'zlib';
+import { gzipSync } from 'node:zlib';
 import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@/generated/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
@@ -7,16 +7,14 @@ import { getSessionUserId } from '@/lib/auth-server';
 import { resolveVideoUrl } from '@/lib/s3';
 import { logger } from '@/lib/logger';
 import { referenceSource } from '@/lib/pose/reference-source';
-import { PoseStorageNotConfigured, saveReferenceFrames } from '@/lib/pose/reference-storage';
+import { decodeReferenceFrames, PoseStorageNotConfigured, removeUnreferencedReferenceFrames, saveReferenceFrames } from '@/lib/pose/reference-storage';
 import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { keepRepetitionSegments } from '@/lib/pose/repetition-segments';
 import { detectSegments } from '@/lib/pose/segments';
 import {
   MAX_REFERENCE_GZIP_BYTES,
-  MAX_REFERENCE_JSON_BYTES,
   POSE_REFERENCE_FORMAT,
   summarizeReference,
-  validateReferenceDoc,
   type PoseReferenceDoc,
 } from '@/lib/pose/reference';
 
@@ -72,6 +70,7 @@ export async function GET(request: NextRequest, ctx: Ctx) {
     video: { ...rest, tags: [...new Set([...(tags ?? []), ...(videoTags?.map(({ tag }) => tag.name) ?? [])])] },
     sourceUrl: source.kind === 's3' ? `/api/admin/pose-references/${video.id}/source` : source.path,
     playbackUrl: await resolveVideoUrl(source.kind === 's3' ? `s3://${source.key}` : videoUrl),
+    sourceFingerprint: repetitionSourceFingerprint(videoUrl),
     reference: poseReference,
   });
 }
@@ -92,6 +91,11 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     return NextResponse.json({ error: 'Видео нельзя обработать' }, { status: 400 });
   }
 
+  const sourceFingerprint = repetitionSourceFingerprint(video.videoUrl);
+  if (request.headers.get('x-pose-source-fingerprint') !== sourceFingerprint) {
+    return NextResponse.json({ error: 'Исходное видео изменилось. Откройте эталон заново.' }, { status: 409 });
+  }
+
   const declared = Number(request.headers.get('content-length') || 0);
   if (declared > MAX_REFERENCE_GZIP_BYTES) {
     return NextResponse.json({ error: 'Слишком большой файл эталона' }, { status: 413 });
@@ -103,21 +107,24 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
 
   let doc: PoseReferenceDoc;
   try {
-    // Лимит распаковки — защита от «zip-бомбы»
-    const json = gunzipSync(gzip, { maxOutputLength: MAX_REFERENCE_JSON_BYTES }).toString('utf8');
-    doc = JSON.parse(json);
-  } catch {
-    return NextResponse.json({ error: 'Файл эталона повреждён' }, { status: 400 });
+    doc = { ...decodeReferenceFrames(gzip), sourceFingerprint };
+  } catch (error) {
+    return NextResponse.json({ error: error instanceof Error && error.name === 'Error' ? error.message : 'Файл эталона повреждён' }, { status: 400 });
   }
-  const invalid = validateReferenceDoc(doc);
-  if (invalid) return NextResponse.json({ error: invalid }, { status: 400 });
+  const storedGzip = gzipSync(JSON.stringify(doc));
+  if (storedGzip.length > MAX_REFERENCE_GZIP_BYTES) {
+    return NextResponse.json({ error: 'Слишком большой файл эталона' }, { status: 413 });
+  }
 
   const summary = summarizeReference(doc);
   // Рабочие отрезки размечаем сразу: без них оценка считала бы объяснения
   // частью упражнения. Админ потом правит их на таймлайне.
   const detected = detectSegments(doc.frames, doc.durationMs);
+  let framesUrl: string | undefined;
+  let supersededUrl: string | undefined;
+  let published = false;
   try {
-    const framesUrl = await saveReferenceFrames(video.id, gzip);
+    framesUrl = await saveReferenceFrames(video.id, storedGzip);
     const data = {
       framesUrl,
       formatVersion: POSE_REFERENCE_FORMAT,
@@ -130,9 +137,10 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       // Same lock as the background writer: a manual save wins or causes its stale result to be rejected.
       await tx.$queryRaw`SELECT id FROM videos WHERE id = ${video.id} FOR UPDATE`;
       const current = await tx.video.findUnique({ where: { id: video.id }, select: {
-        videoUrl: true, poseReference: { select: { segments: true } },
+        videoUrl: true, poseReference: { select: { segments: true, framesUrl: true } },
       } });
       if (!current || current.videoUrl !== video.videoUrl) return null;
+      supersededUrl = current.poseReference?.framesUrl;
       const segments = keepRepetitionSegments(detected, current.poseReference?.segments, doc.durationMs, repetitionSourceFingerprint(current.videoUrl));
       const next = { ...data, segments: segments as unknown as Prisma.InputJsonValue };
       return tx.poseReference.upsert({
@@ -143,6 +151,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       });
     });
     if (!reference) return NextResponse.json({ error: 'Видео изменилось. Откройте эталон заново.' }, { status: 409 });
+    published = true;
     logger.info('pose reference saved', { videoId: video.id, ...summary, gzipBytes: gzip.length });
     return NextResponse.json({ reference });
   } catch (error) {
@@ -151,5 +160,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
     }
     logger.error('pose reference save failed', error, { videoId: video.id });
     return NextResponse.json({ error: 'Не удалось сохранить эталон' }, { status: 500 });
+  } finally {
+    await removeUnreferencedReferenceFrames(video.id, published ? supersededUrl : framesUrl);
   }
 }

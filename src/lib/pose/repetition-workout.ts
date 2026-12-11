@@ -28,13 +28,14 @@ interface Attempt {
 
 export interface RepetitionWorkout {
   current: Attempt | null;
+  previousMediaMs: number | null;
   completed: Map<number, RepetitionSetResult>;
   releasedStartMs: number | null;
   repeat: (RepeatDestination & { seeking: boolean }) | null;
 }
 
 export const createRepetitionWorkout = (): RepetitionWorkout => ({
-  current: null, completed: new Map(), releasedStartMs: null, repeat: null,
+  current: null, previousMediaMs: null, completed: new Map(), releasedStartMs: null, repeat: null,
 });
 
 export function startRepetitionSet(workout: RepetitionWorkout, plan: RepetitionPlan): void {
@@ -77,6 +78,7 @@ export function finishRepetitionSet(workout: RepetitionWorkout): RepetitionSetRe
 export function discardRepetitionAttempt(workout: RepetitionWorkout, positionMs?: number): void {
   workout.current = null;
   workout.releasedStartMs = null;
+  workout.previousMediaMs = null;
   const repeat = workout.repeat;
   // A browser can emit several seeking events for the same requested destination.
   if (!repeat?.seeking || positionMs === undefined || Math.abs(positionMs - repeat.seekToMs) > 100) {
@@ -125,6 +127,32 @@ export function advanceRepetitionPlayback(
   }
   attempt.waiting = true;
   return 'waiting';
+}
+
+/** The media clock starts sets even if the detector has no camera frames. */
+export function observeRepetitionPlayback(
+  workout: RepetitionWorkout, plans: Iterable<RepetitionPlan>, positionMs: number,
+  durationMs: number, playbackRate: number, ended: boolean,
+): 'unchanged' | 'started' | 'finished' | 'waiting' {
+  if (!Number.isFinite(positionMs) || workout.current?.waiting || workout.repeat?.seeking) return 'unchanged';
+  const fromMs = workout.previousMediaMs ?? positionMs;
+  const hadAttempt = !!workout.current;
+  if (!hadAttempt) {
+    for (const plan of plans) {
+      const { startMs, endMs } = plan.segment;
+      if (startMs > positionMs) break;
+      if (endMs <= fromMs) continue;
+      startRepetitionSet(workout, plan);
+      if (workout.current) break;
+    }
+  }
+  const attempt = workout.current;
+  const outcome = advanceRepetitionPlayback(workout, positionMs, durationMs, playbackRate, ended);
+  // Preserve the boundary when one media tick crosses into the next set.
+  workout.previousMediaMs = attempt && (outcome === 'finished' || outcome === 'waiting')
+    ? Math.min(positionMs, attempt.plan.segment.endMs) : positionMs;
+  return outcome === 'unchanged' && attempt && !hadAttempt
+    ? 'started' : outcome;
 }
 
 export function summarizeRepetitionWorkout(results: Iterable<RepetitionSetResult>) {

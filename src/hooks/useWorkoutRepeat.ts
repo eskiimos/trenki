@@ -141,7 +141,7 @@ export function useWorkoutRepeat({ videoRef, mediaKey, segments, enabled, onEndR
     return target;
   }, [clear]);
 
-  const afterHeldSet = useCallback((startMs: number) => { completedSet.current = startMs; }, []);
+  const afterRepetitionSet = useCallback((startMs: number) => { completedSet.current = startMs; }, []);
 
-  return { afterHeldSet, offer, waitingAtEnd, completing, completionFailed, retryCompletion, acceptRepeat, finishNearEnd, observe, onPlay, onPause, onSeek: clear, onBuffering: clear, onEnded: observe, dismiss };
+  return { afterRepetitionSet, offer, waitingAtEnd, completing, completionFailed, retryCompletion, acceptRepeat, finishNearEnd, observe, onPlay, onPause, onSeek: clear, onBuffering: clear, onEnded: observe, dismiss };
 }

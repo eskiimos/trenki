@@ -4,7 +4,7 @@ import { normalizeSegments, parseSegments, SEGMENT_DEFAULTS, MAX_SEGMENTS, type 
 export function keepRepetitionSegments(
   detected: Segment[], previous: unknown, durationMs: number, fingerprint?: string,
 ): Segment[] {
-  const valid = parseSegments(previous ?? [], durationMs) ?? [];
+  const valid = parseSegments(previous ?? [], durationMs, { discardOutOfBoundsSamples: true }) ?? [];
   const marked = valid.filter(segment => segment.repetitions
     && (fingerprint === undefined || segment.repetitions.sourceFingerprint === fingerprint));
   if (!marked.length) return detected;

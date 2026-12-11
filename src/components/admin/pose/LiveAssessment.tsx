@@ -80,7 +80,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const [readiness, setReadiness] = useState(initialReadiness);
   const [repeatOffer, setRepeatOffer] = useState<RepeatOffer | null>(null);
   const repeatStateRef = useRef(createRepeatOfferState());
-  const completedHeldSet = useRef<number | null>(null);
+  const completedRepetitionSet = useRef<number | null>(null);
   const guardRef = useRef(createTrainingGuardState());
   const naturalEndRef = useRef(false);
   const trackedBeforeRef = useRef(false);
@@ -109,7 +109,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     prepareRepeat, isRepeatPreroll, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
   } = useRepetitionWorkout({
     reference: prepared, enabled: hasTrackedSegments, side: sideMode, videoRef: trainerRef,
-    onHeldSetFinished: startMs => { completedHeldSet.current = startMs; setMessage(null); changePhase('running'); },
+    onRepetitionSetFinished: startMs => { completedRepetitionSet.current = startMs; setMessage(null); changePhase('running'); },
     onDeferredEnd: () => finish(true),
     onResumeMuted: () => setAutoResumeMuted(true),
     onResumeBlocked: () => { changePhase('paused'); setMessage('Нажмите «Продолжить», чтобы запустить видео.'); },
@@ -150,7 +150,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     else if (phaseRef.current === 'preparing') changePhase(preparation?.returnPhase ?? 'ready');
   }, [cancelRecovery, changePhase, clearTracking, interruptRepetitions, waitingForRepetitions]);
   const resetScore = useCallback(() => {
-    completedHeldSet.current = null;
+    completedRepetitionSet.current = null;
     resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); naturalEndRef.current = false;
     accumulatorRef.current = createAssessmentAccumulator();
     tempoAccumulatorRef.current = createTempoAccumulator(); setTempoSummary(null); clearTracking();
@@ -445,8 +445,8 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       trackedBeforeRef.current = tracked;
       if (!waitingForRepetitions() && !isRepeatPreroll(ms)) {
         const playing = phaseRef.current === 'running' && !video.paused && !video.seeking && !bufferingRef.current;
-        const completedSetStartMs = playing ? completedHeldSet.current ?? undefined : undefined;
-        if (completedSetStartMs !== undefined) completedHeldSet.current = null;
+        const completedSetStartMs = playing ? completedRepetitionSet.current ?? undefined : undefined;
+        if (completedSetStartMs !== undefined) completedRepetitionSet.current = null;
         const offer = advanceRepeatOffer(repeatStateRef.current, {
           segments, mediaMs: ms, nowMs: performance.now(), playing, completedSetStartMs,
           enabled: videoTrackingEnabled && !document.hidden, playbackRate: video.playbackRate, ended: naturalEndRef.current,
@@ -483,10 +483,10 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     if (natural && trainerRef.current) {
       advanceRepeatOffer(repeatStateRef.current, {
         segments, mediaMs: trainerRef.current.currentTime * 1000, nowMs: performance.now(), playing: false,
-        enabled: videoTrackingEnabled, ended: true, completedSetStartMs: completedHeldSet.current ?? undefined,
+        enabled: videoTrackingEnabled, ended: true, completedSetStartMs: completedRepetitionSet.current ?? undefined,
       });
     }
-    completedHeldSet.current = null;
+    completedRepetitionSet.current = null;
     pause(natural);
     naturalEndRef.current = natural;
     clockRef.current = null;

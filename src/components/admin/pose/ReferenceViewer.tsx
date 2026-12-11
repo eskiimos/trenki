@@ -8,7 +8,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, RotateCcw, RotateCw } from 'lucide-react';
 import { AdminButton } from '@/components/admin/ui';
 import { ANGLE_LABELS, frameAngles, frameIndexAt, type AngleKey, type PoseReferenceDoc } from '@/lib/pose/reference';
-import { detectSegments, type Segment } from '@/lib/pose/segments';
+import { detectSegments, parseSegments, type Segment } from '@/lib/pose/segments';
 import { keepRepetitionSegments } from '@/lib/pose/repetition-segments';
 import { previewRepetitionTemplate } from '@/lib/pose/repetition-assessment';
 import { clampReferenceSeek } from '@/lib/pose/reference-playback';
@@ -31,7 +31,8 @@ async function loadDoc(videoId: string): Promise<PoseReferenceDoc> {
 export default function ReferenceViewer({
   videoId,
   playbackUrl,
-  durationMs,
+  durationMs: approximateDurationMs,
+  sourceFingerprint,
   segments,
   updatedAt,
   trackingEnabled = true,
@@ -39,12 +40,16 @@ export default function ReferenceViewer({
   videoId: string;
   playbackUrl: string;
   durationMs: number;
+  sourceFingerprint: string;
   segments: Segment[];
   updatedAt: string;
   trackingEnabled?: boolean;
 }) {
   const [loadedDoc, setLoadedDoc] = useState<{ videoId: string; doc: PoseReferenceDoc } | null>(null);
   const doc = loadedDoc?.videoId === videoId ? loadedDoc.doc : null;
+  const durationMs = doc?.durationMs ?? approximateDurationMs;
+  const initialSegments = useMemo(() =>
+    parseSegments(segments, durationMs, { discardOutOfBoundsSamples: true }) ?? segments, [segments, durationMs]);
   const [error, setError] = useState<string | null>(null);
   const [showSkeleton, setShowSkeleton] = useState(true);
   const [currentMs, setCurrentMs] = useState(0);
@@ -196,7 +201,7 @@ export default function ReferenceViewer({
       {/* Рабочие отрезки: что учитывать в оценке, а что — объяснения */}
       <SegmentTimeline
         durationMs={durationMs}
-        initial={segments}
+        initial={initialSegments}
         onChange={setWorkingSegments}
         checkRepetitionSample={doc ? segment => previewRepetitionTemplate(doc, segment) !== null : null}
         currentMs={currentMs}
@@ -209,7 +214,7 @@ export default function ReferenceViewer({
             const res = await fetch(`/api/admin/pose-references/${videoId}/segments`, {
               method: 'PUT',
               headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ segments: next, expectedUpdatedAt: versionRef.current }),
+              body: JSON.stringify({ segments: next, expectedUpdatedAt: versionRef.current, expectedSourceFingerprint: sourceFingerprint }),
             });
             const d = await res.json().catch(() => ({}));
             if (res.ok && typeof d.updatedAt === 'string') versionRef.current = d.updatedAt;

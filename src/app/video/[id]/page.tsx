@@ -228,6 +228,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   const landscapeLockRef = useRef(false);
   const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
   const cameraActive = cameraPlaybackKey === playbackKey;
+  const assessmentEndRef = useRef<(() => void) | null>(null);
   const repetitionControls = useRef<RepetitionVideoControls | null>(null);
   const handleCameraChange = useCallback((active: boolean) => {
     setCameraPlaybackKey(active ? playbackKey : null);
@@ -593,7 +594,10 @@ export default function VideoPage({ params }: VideoPageProps) {
     segments: repeatSegments,
     enabled: repeatEnabled,
     repetitionControls,
-    onEndReady: () => handleVideoEnded(),
+    onEndReady: () => {
+      assessmentEndRef.current?.();
+      return handleVideoEnded();
+    },
   });
 
   // Отслеживание прогресса просмотра видео
@@ -1561,7 +1565,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
           fillPlayer={fillPlayer} fullscreen={fillPlayer} playing={isPlaying}
           onCameraChange={handleCameraChange} onToggleFullscreen={toggleFullscreen} onTogglePlayback={togglePlay}
-          repetitionControls={repetitionControls} onHeldSetFinished={repeatPlayback.afterHeldSet} onDeferredPlaybackEnd={repeatPlayback.onEnded}
+          repetitionControls={repetitionControls} onRepetitionSetFinished={repeatPlayback.afterRepetitionSet} onDeferredPlaybackEnd={repeatPlayback.onEnded} assessmentEndRef={assessmentEndRef}
           assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
         <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
           <div

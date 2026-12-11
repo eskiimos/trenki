@@ -33,6 +33,7 @@ export interface PoseReferenceDoc {
   model: PoseModelName;
   fps: number;
   durationMs: number;
+  sourceFingerprint?: string;
   width: number;
   height: number;
   frames: number[][];
@@ -222,7 +223,7 @@ export function summarizeReference(doc: Pick<PoseReferenceDoc, 'frames' | 'durat
     if (visible(f, LEG_POINTS)) legs++;
   }
   const r = (x: number) => (n ? Math.round((x / n) * 1000) / 1000 : 0);
-  return { frameCount: n, durationSec: Math.round(doc.durationMs / 100) / 10, detectedRatio: r(detected), legsVisibleRatio: r(legs) };
+  return { frameCount: n, durationSec: doc.durationMs / 1000, detectedRatio: r(detected), legsVisibleRatio: r(legs) };
 }
 
 /**
@@ -237,6 +238,7 @@ export function validateReferenceDoc(raw: unknown): string | null {
   if (!Number.isInteger(d.fps) || (d.fps as number) < 1 || (d.fps as number) > 30) return 'fps — от 1 до 30';
   if (!Number.isInteger(d.durationMs) || (d.durationMs as number) <= 0) return 'Нет длительности видео';
   if ((d.durationMs as number) > MAX_REFERENCE_DURATION_MS) return 'Длительность эталона — не больше 40 минут';
+  if (d.sourceFingerprint !== undefined && (typeof d.sourceFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(d.sourceFingerprint))) return 'Неверная версия исходника';
   if (!Number.isInteger(d.width) || !Number.isInteger(d.height)) return 'Нет размера кадра';
   if (!Array.isArray(d.frames) || d.frames.length === 0) return 'Нет кадров';
   if (d.frames.length > MAX_REFERENCE_FRAMES) return 'Слишком много кадров';

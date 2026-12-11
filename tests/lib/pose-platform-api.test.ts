@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest, NextResponse } from 'next/server';
-import { gzipSync } from 'zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 
 const mocks = vi.hoisted(() => ({
   admin: vi.fn(),
@@ -8,6 +8,9 @@ const mocks = vi.hoisted(() => ({
   findUnique: vi.fn(),
   upsert: vi.fn(),
   referenceFind: vi.fn(),
+  referenceByFramesUrl: vi.fn(),
+  loadReferenceFrames: vi.fn(),
+  deleteS3Object: vi.fn(),
   referenceUpdate: vi.fn(),
   transaction: vi.fn(),
   queryRaw: vi.fn(),
@@ -26,15 +29,18 @@ vi.mock('@/lib/s3', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/s3')>(),
   openObjectStream: mocks.openObjectStream,
   resolveVideoUrl: mocks.resolveVideoUrl,
+  deleteS3ObjectStrict: mocks.deleteS3Object,
 }));
 vi.mock('@/lib/pose/reference-storage', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/pose/reference-storage')>(),
   saveReferenceFrames: mocks.saveReferenceFrames,
+  loadReferenceFrames: mocks.loadReferenceFrames,
 }));
 
 import { GET as listVideos } from '@/app/api/admin/pose-references/route';
 import { GET as getVideo, PUT as saveReference } from '@/app/api/admin/pose-references/[videoId]/route';
 import { GET as getSource } from '@/app/api/admin/pose-references/[videoId]/source/route';
+import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { assessmentPreset } from '@/lib/pose/assessment-settings';
 import { PUT as saveSegments } from '@/app/api/admin/pose-references/[videoId]/segments/route';
 
@@ -44,10 +50,24 @@ const video = (id = 'platform-video', videoUrl = 's3://videos/ready.mp4') => ({
   id, videoUrl, title: 'Тренировка', duration: 60, thumbnail: null, isPublished: false, trainer: null, poseReference: null,
 });
 
+const existingFrames = 's3://pose/references/platform-video-previous.json.gz';
+const newFrames = 's3://pose/references/platform-video-new.json.gz';
+const doc = { v: 1, model: 'pose_landmarker_heavy', fps: 10, durationMs: 10000, width: 640, height: 360, frames: [[0], [100]] };
+const sourceFingerprint = repetitionSourceFingerprint(video().videoUrl);
+const reference = { durationSec: 10, framesUrl: existingFrames, updatedAt: new Date('2026-10-10T10:00:00.000Z') };
+const pack = (value: unknown) => gzipSync(JSON.stringify(value));
+const uploadReference = (fingerprint: string) => new NextRequest('https://trenki.example.test/api/admin/pose-references/platform-video', {
+  method: 'PUT',
+  headers: { 'Content-Type': 'application/gzip', 'x-pose-source-fingerprint': fingerprint },
+  body: new Uint8Array(pack(doc)),
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.admin.mockResolvedValue(null);
-  mocks.transaction.mockImplementation((fn) => fn({ $queryRaw: mocks.queryRaw, video: { findUnique: mocks.findUnique, findUniqueOrThrow: mocks.findUnique }, poseReference: { upsert: mocks.upsert, findUnique: mocks.referenceFind, update: mocks.referenceUpdate } }));
+  mocks.referenceFind.mockResolvedValue(reference);
+  mocks.loadReferenceFrames.mockResolvedValue(pack(doc));
+  mocks.transaction.mockImplementation((fn) => fn({ $queryRaw: mocks.queryRaw, video: { findUnique: mocks.findUnique, findUniqueOrThrow: mocks.findUnique }, poseReference: { findFirst: mocks.referenceByFramesUrl, upsert: mocks.upsert, findUnique: mocks.referenceFind, update: mocks.referenceUpdate } }));
   mocks.resolveVideoUrl.mockResolvedValue('https://storage.example.test/playback.mp4');
   mocks.sessionUserId.mockResolvedValue('admin-user');
   vi.stubEnv('S3_ENDPOINT', 'https://storage.example.test');
@@ -140,7 +160,7 @@ describe('выбор видео платформы для pose', () => {
   });
 
   it('ручная разметка блокирует ту же карточку и учитывает актуальную длительность эталона', async () => {
-    mocks.referenceFind.mockResolvedValueOnce({ durationSec: 4 }).mockResolvedValueOnce({ durationSec: 2 });
+    mocks.loadReferenceFrames.mockResolvedValue(pack({ ...doc, durationMs: 2000 }));
     mocks.referenceUpdate.mockResolvedValue({ updatedAt: new Date('2026-10-10T10:00:00.000Z') });
     const upload = new NextRequest('https://trenki.example.test/api/admin/pose-references/platform-video/segments', {
       method: 'PUT', body: JSON.stringify({ segments: [{ startMs: 500, endMs: 3500 }] }),
@@ -164,13 +184,12 @@ describe('выбор видео платформы для pose', () => {
     expect([...new Uint8Array(await source.arrayBuffer())]).toEqual([...bytes]);
     expect(mocks.openObjectStream).toHaveBeenCalledWith('videos/ready.mp4', expect.any(AbortSignal));
 
-    const doc = { v: 1, model: 'pose_landmarker_heavy', fps: 10, durationMs: 1000, width: 640, height: 360, frames: [[0], [100]] };
     mocks.saveReferenceFrames.mockResolvedValue('s3://pose/references/platform-video.json.gz');
     mocks.upsert.mockResolvedValue({ frameCount: 2 });
-    const upload = new NextRequest('https://trenki.example.test/api/admin/pose-references/platform-video', {
-      method: 'PUT', headers: { 'Content-Type': 'application/gzip' }, body: new Uint8Array(gzipSync(JSON.stringify(doc))),
+    expect((await saveReference(uploadReference(detail.sourceFingerprint), ctx)).status).toBe(200);
+    expect(JSON.parse(gunzipSync(mocks.saveReferenceFrames.mock.calls[0]![1]).toString())).toMatchObject({
+      sourceFingerprint: repetitionSourceFingerprint('https://storage.example.test/trenki/videos/ready.mp4'),
     });
-    expect((await saveReference(upload, ctx)).status).toBe(200);
     expect(mocks.saveReferenceFrames).toHaveBeenCalledWith('platform-video', expect.any(Buffer));
     expect(mocks.upsert).toHaveBeenCalledWith(expect.objectContaining({
       where: { videoId: 'platform-video' },
@@ -184,7 +203,7 @@ describe('настройки оценки рабочих отрезков', () =
   it('сохраняет профиль и допуски вместе с отрезками и возвращает новую версию', async () => {
     const currentVersion = '2026-10-10T10:00:00.000Z';
     const nextVersion = '2026-10-10T10:01:00.000Z';
-    mocks.referenceFind.mockResolvedValue({ durationSec: 10, updatedAt: new Date(currentVersion) });
+    mocks.referenceFind.mockResolvedValue({ ...reference, updatedAt: new Date(currentVersion) });
     mocks.referenceUpdate.mockResolvedValue({ updatedAt: new Date(nextVersion) });
     const segments = [{ startMs: 1000, endMs: 5000, assessment: { ...assessmentPreset('arms'), toleranceDeg: 12 } }];
     const result = await saveSegments(upload({ segments, expectedUpdatedAt: currentVersion }), ctx);
@@ -200,22 +219,79 @@ describe('настройки оценки рабочих отрезков', () =
     expect(mocks.referenceUpdate).not.toHaveBeenCalled();
   });
   it('привязывает разметку повторений к исходному файлу и возвращает её после сохранения', async () => {
-    mocks.referenceFind.mockResolvedValue({ durationSec: 10, updatedAt: new Date('2026-10-10T10:00:00.000Z') });
+    mocks.referenceFind.mockResolvedValue({ ...reference, updatedAt: new Date('2026-10-10T10:00:00.000Z') });
     mocks.findUnique.mockResolvedValue(video());
     mocks.referenceUpdate.mockResolvedValue({ updatedAt: new Date('2026-10-10T10:01:00.000Z') });
     const repetitions = { targetCount: 6, sampleStartMs: 100, sampleEndMs: 1800 };
-    const result = await saveSegments(upload({ segments: [{ startMs: 0, endMs: 9000, repetitions }] }), ctx);
+    const result = await saveSegments(upload({ expectedSourceFingerprint: sourceFingerprint, segments: [{ startMs: 0, endMs: 9000, repetitions }] }), ctx);
     expect(result.status).toBe(200);
     const response = await result.json();
     expect(response.segments[0].repetitions).toEqual({ ...repetitions, sourceFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
     expect(mocks.referenceUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { segments: response.segments } }));
   });
 
+  it.each(['open editor', 'reopened editor'])('rejects a sample of the old source from a %s', async mode => {
+    const nextVideo = video('platform-video', 's3://videos/replacement.mp4');
+    const nextFingerprint = repetitionSourceFingerprint(nextVideo.videoUrl);
+    const repetitions = { targetCount: 6, sampleStartMs: 100, sampleEndMs: 1800 };
+    mocks.findUnique.mockResolvedValue(nextVideo);
+    mocks.loadReferenceFrames.mockResolvedValue(pack({ ...doc, sourceFingerprint }));
+    const response = await saveSegments(upload({
+      expectedUpdatedAt: reference.updatedAt.toISOString(),
+      expectedSourceFingerprint: mode === 'open editor' ? sourceFingerprint : nextFingerprint,
+      segments: [{ startMs: 0, endMs: 9000, repetitions }],
+    }), ctx);
+    expect(response.status).toBe(409);
+    expect(mocks.referenceUpdate).not.toHaveBeenCalled();
+  });
+
+  it('validates samples against the exact document duration even on older references', async () => {
+    mocks.referenceFind.mockResolvedValue({ ...reference, durationSec: 100 });
+    mocks.loadReferenceFrames.mockResolvedValue(pack({ ...doc, durationMs: 99980 }));
+    const result = await saveSegments(upload({
+      expectedSourceFingerprint: sourceFingerprint,
+      segments: [{ startMs: 98000, endMs: 100000, repetitions: { targetCount: 3, sampleStartMs: 98300, sampleEndMs: 100000 } }],
+    }), ctx);
+    expect(result.status).toBe(400);
+    expect(mocks.referenceUpdate).not.toHaveBeenCalled();
+  });
+
   it('не накладывает устаревшие правки на заменённый эталон или изменения другого администратора', async () => {
-    mocks.referenceFind.mockResolvedValue({ durationSec: 10, updatedAt: new Date('2026-10-10T10:01:00.000Z') });
+    mocks.referenceFind.mockResolvedValue({ ...reference, updatedAt: new Date('2026-10-10T10:01:00.000Z') });
     const result = await saveSegments(upload({ segments: [{ startMs: 0, endMs: 1000 }], expectedUpdatedAt: '2026-10-10T10:00:00.000Z' }), ctx);
     expect(result.status).toBe(409);
     expect(mocks.queryRaw).toHaveBeenCalled();
     expect(mocks.referenceUpdate).not.toHaveBeenCalled();
+  });
+});
+
+describe('очистка кадров после ручного анализа', () => {
+  beforeEach(() => {
+    mocks.saveReferenceFrames.mockResolvedValue(newFrames);
+    mocks.upsert.mockResolvedValue({ frameCount: 2 });
+    mocks.findUnique.mockResolvedValue({ ...video(), poseReference: reference });
+    mocks.referenceByFramesUrl.mockResolvedValue(null);
+  });
+
+  it('deletes only the superseded object after publication', async () => {
+    expect((await saveReference(uploadReference(sourceFingerprint), ctx)).status).toBe(200);
+    expect(mocks.referenceByFramesUrl).toHaveBeenCalledWith({ where: { framesUrl: existingFrames }, select: { id: true } });
+    expect(mocks.deleteS3Object.mock.calls).toEqual([[existingFrames]]);
+    expect(mocks.upsert.mock.invocationCallOrder[0]).toBeLessThan(mocks.deleteS3Object.mock.invocationCallOrder[0]!);
+  });
+
+  it('cleans the rejected upload if the video changes during publication', async () => {
+    mocks.findUnique.mockResolvedValueOnce(video()).mockResolvedValueOnce(video('platform-video', 's3://videos/replacement.mp4'));
+    expect((await saveReference(uploadReference(sourceFingerprint), ctx)).status).toBe(409);
+    expect(mocks.upsert).not.toHaveBeenCalled();
+    expect(mocks.deleteS3Object.mock.calls).toEqual([[newFrames]]);
+  });
+
+  it.each([false, true])('checks the database after an uncertain commit (published: %s)', async published => {
+    mocks.upsert.mockRejectedValue(new Error('Connection lost'));
+    mocks.referenceByFramesUrl.mockResolvedValue(published ? { id: 'published-reference' } : null);
+    expect((await saveReference(uploadReference(sourceFingerprint), ctx)).status).toBe(500);
+    expect(mocks.referenceByFramesUrl).toHaveBeenCalledWith({ where: { framesUrl: newFrames }, select: { id: true } });
+    expect(mocks.deleteS3Object.mock.calls).toEqual(published ? [] : [[newFrames]]);
   });
 });

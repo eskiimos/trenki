@@ -40,8 +40,9 @@ interface Props {
   onToggleFullscreen: () => void;
   onTogglePlayback: () => void;
   repetitionControls: RefObject<RepetitionVideoControls | null>;
-  onHeldSetFinished: (startMs: number) => void;
+  onRepetitionSetFinished: (startMs: number) => void;
   onDeferredPlaybackEnd: () => void;
+  assessmentEndRef: RefObject<(() => void) | null>;
 }
 
 type Phase = 'ready' | 'preparing' | 'running' | 'paused' | 'finished';
@@ -58,7 +59,7 @@ export default function VideoAssessment({ assessment, ...props }: Props) {
 
 function AssessedVideo({
   videoId, assessment, videoRef, position, fillPlayer, fullscreen, playing, children,
-  onCameraChange, onToggleFullscreen, onTogglePlayback, repetitionControls, onHeldSetFinished, onDeferredPlaybackEnd,
+  onCameraChange, onToggleFullscreen, onTogglePlayback, repetitionControls, onRepetitionSetFinished, onDeferredPlaybackEnd, assessmentEndRef,
 }: Omit<Props, 'assessment'> & { assessment: AssessmentMetadata }) {
   const [opened, setOpened] = useState(false);
   const [phase, setPhase] = useState<Phase>('ready');
@@ -99,12 +100,12 @@ function AssessedVideo({
   }, []);
   const withReference = assessment.kind === 'reference';
   const {
-    view: repetitionView, planAt, sample: sampleRepetitions, isWaiting: waitingForRepetitions, blocksCompletion,
+    view: repetitionView, planAt, sample: sampleRepetitions, isWaiting: waitingForRepetitions,
     continueEarly, isRepeatPreroll, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
   } = useRepetitionWorkout({
     reference: reference?.prepared ?? null, enabled: opened, side: SIDE, videoRef, controlsRef: repetitionControls,
-    onHeldSetFinished,
-    onDeferredEnd: () => { finishAssessment(); onDeferredPlaybackEnd(); },
+    onRepetitionSetFinished,
+    onDeferredEnd: onDeferredPlaybackEnd,
     onResumeMuted: () => setAutoResumeMuted(true),
     onResumeBlocked: () => setMessage('Нажмите «Продолжить», чтобы запустить видео.'),
   });
@@ -354,6 +355,12 @@ function AssessedVideo({
   }, [cancelRecovery, changePhase, finishRepetitions, onCameraChange, resetLive, stopCamera]);
 
   useEffect(() => {
+    if (!opened || !withReference) return;
+    assessmentEndRef.current = finishAssessment;
+    return () => { if (assessmentEndRef.current === finishAssessment) assessmentEndRef.current = null; };
+  }, [assessmentEndRef, finishAssessment, opened, withReference]);
+
+  useEffect(() => {
     const video = videoRef.current;
     if (!opened || !video || !withReference) return;
     const play = () => {
@@ -385,7 +392,6 @@ function AssessedVideo({
       setBuffering(true);
       resetLive();
     };
-    const end = () => { if (!blocksCompletion()) finishAssessment(); };
     const volumeChange = () => { if (!video.muted) setAutoResumeMuted(false); };
     video.addEventListener('volumechange', volumeChange);
     video.addEventListener('playing', play);
@@ -393,7 +399,6 @@ function AssessedVideo({
     video.addEventListener('seeking', seek);
     video.addEventListener('waiting', wait);
     video.addEventListener('ratechange', resetLive);
-    video.addEventListener('ended', end);
     return () => {
       video.removeEventListener('volumechange', volumeChange);
       video.removeEventListener('playing', play);
@@ -401,9 +406,8 @@ function AssessedVideo({
       video.removeEventListener('seeking', seek);
       video.removeEventListener('waiting', wait);
       video.removeEventListener('ratechange', resetLive);
-      video.removeEventListener('ended', end);
     };
-  }, [blocksCompletion, cancelRecovery, changePhase, finishAssessment, interruptRepetitions, opened, resetFraming, resetLive, seekRepetitions, videoRef, waitingForRepetitions, withReference]);
+  }, [cancelRecovery, changePhase, interruptRepetitions, opened, resetFraming, resetLive, seekRepetitions, videoRef, waitingForRepetitions, withReference]);
 
   const { observe } = audio;
   const countdown = readiness.sinceMs !== null && !readiness.ready ? readiness.secondsLeft : null;

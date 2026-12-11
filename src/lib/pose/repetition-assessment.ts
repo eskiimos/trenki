@@ -163,12 +163,13 @@ export interface RepetitionResult { score: number | null }
 export interface RepetitionCounter {
   anchor: DriverSample | null;
   cycle: DriverSample[];
+  peakIndex: number;
   recent: DriverSample[];
   lastVisibleMs: number | null;
 }
 
 export function createRepetitionCounter(): RepetitionCounter {
-  return { anchor: null, cycle: [], recent: [], lastVisibleMs: null };
+  return { anchor: null, cycle: [], peakIndex: 0, recent: [], lastVisibleMs: null };
 }
 
 function scoreCycle(template: RepetitionTemplate, samples: DriverSample[], peakIndex: number): number | null {
@@ -232,20 +233,29 @@ export function observeRepetition(
     return null;
   }
   if (state.cycle.length === 0) {
-    if (point.value - anchor.value >= Math.max(7, template.excursion * 0.13) && point.value > neutral + startSlack) {
+    if (point.value - anchor.value >= Math.max(7, template.excursion * 0.13)) {
       state.cycle = [anchor, point];
-    } else if (nearStart && point.value <= anchor.value + 3) state.anchor = point;
+      state.peakIndex = 1;
+    } else if (nearStart && point.value <= anchor.value + 1) {
+      // Refresh the resting timestamp without following small steps into the movement.
+      state.anchor = point.value < anchor.value ? point : { ...anchor, timeMs };
+    }
     return null;
   }
 
   state.cycle.push(point);
-  // A lower-amplitude attempt can count. Technique is measured separately.
-  if (point.value > template.end + Math.max(6, template.excursion * 0.1)) return null;
   const { cycle } = state;
+  if (point.value > cycle[state.peakIndex]!.value) state.peakIndex = cycle.length - 1;
+  const peakIndex = state.peakIndex;
+  const peak = cycle[peakIndex]!.value;
+  // Count a return to the athlete's own starting pose. Score against the trainer separately.
+  const returnSlack = Math.max(6, template.excursion * 0.1);
+  const expectedShift = Math.max(0, template.end - template.start);
+  if (point.value > anchor.value + expectedShift + returnSlack
+    || peak - point.value < Math.max(returnSlack, (peak - anchor.value) * 0.35)) return null;
   state.anchor = point;
   state.cycle = [];
-  const peakIndex = cycle.reduce((peak, sample, index) => sample.value > cycle[peak]!.value ? index : peak, 0);
-  const baseline = Math.max(anchor.value, point.value);
+  const baseline = anchor.value + expectedShift;
   const excursion = cycle[peakIndex]!.value - baseline;
   const evidence = cycle.filter(sample => sample.value - baseline >= Math.max(6, template.excursion * 0.13)).length;
   if (evidence < 2 || timeMs - anchor.timeMs < MIN_REPETITION_SAMPLE_MS

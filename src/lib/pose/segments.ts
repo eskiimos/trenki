@@ -174,7 +174,9 @@ export function isActiveAt(segments: Segment[], ms: number): boolean {
 }
 
 /** Разметка из БД/запроса: что угодно → валидный список или ошибка. */
-export function parseSegments(raw: unknown, durationMs: number): Segment[] | null {
+export function parseSegments(
+  raw: unknown, durationMs: number, { discardOutOfBoundsSamples = false } = {},
+): Segment[] | null {
   if (!Array.isArray(raw) || raw.length > MAX_SEGMENTS) return null;
   const out: Segment[] = [];
   for (const item of raw) {
@@ -187,10 +189,17 @@ export function parseSegments(raw: unknown, durationMs: number): Segment[] | nul
     const normalizedStart = Math.max(0, Math.round(Math.min(Number(startMs), Number(endMs))));
     const repeat = 'repeat' in item ? parseSegmentRepeat(item.repeat, normalizedStart) : undefined;
     if (repeat === null) return null;
-    const repetitions = 'repetitions' in item ? parseRepetitionSettings(item.repetitions, {
-      startMs: normalizedStart, endMs: Math.min(durationMs, Math.round(Math.max(Number(startMs), Number(endMs)))),
+    const normalizedEnd = Math.round(Math.max(Number(startMs), Number(endMs)));
+    let repetitions = 'repetitions' in item ? parseRepetitionSettings(item.repetitions, {
+      startMs: normalizedStart, endMs: Math.min(durationMs, normalizedEnd),
     }) : undefined;
-    if (repetitions === null) return null;
+    if (repetitions === null) {
+      // Older editors could save a sample against a rounded-up video duration.
+      const priorSample = discardOutOfBoundsSamples
+        ? parseRepetitionSettings(item.repetitions, { startMs: normalizedStart, endMs: normalizedEnd }) : null;
+      if (!priorSample || priorSample.sampleEndMs <= durationMs) return null;
+      repetitions = undefined;
+    }
     out.push({ startMs: Number(startMs), endMs: Number(endMs), ...(assessment ? { assessment } : {}),
       ...(repeat ? { repeat } : {}), ...(repetitions ? { repetitions } : {}) });
   }

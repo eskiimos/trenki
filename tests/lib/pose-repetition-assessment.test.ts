@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import type { AssessedAngles, PreparedAssessmentReference } from '@/lib/pose/assessment';
+import { prepareAssessmentReference, type AssessedAngles, type PreparedAssessmentReference } from '@/lib/pose/assessment';
 import { ASSESSMENT_ANGLES, assessmentPreset } from '@/lib/pose/assessment-settings';
 import { createRepetitionCounter, observeRepetition, prepareRepetitionTemplates, type RepetitionTemplate } from '@/lib/pose/repetition-assessment';
 import {
   advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSeek, finishRepetitionSet,
-  isRepetitionPreroll, prepareRepetitionRetry,
+  isRepetitionPreroll, observeRepetitionPlayback, prepareRepetitionRetry,
   recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
 } from '@/lib/pose/repetition-workout';
 import { bindRepetitionSource, repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
@@ -57,6 +57,52 @@ describe('self-paced repetitions', () => {
     expect(slow).toHaveLength(1);
     expect(fast[0]!.score).toBeGreaterThanOrEqual(90);
     expect(slow[0]!.score).toBe(fast[0]!.score);
+  });
+
+  it('counts full cycles from a shifted neutral pose and scores the deviation separately', () => {
+    const template = getTemplate();
+    const counter = createRepetitionCounter();
+    const cycles = [...SAMPLE, ...SAMPLE];
+    const results = cycles.flatMap((progress, index) => {
+      const pose = angles(progress);
+      pose.kneeL! -= 8;
+      return observeRepetition(counter, template, pose, index * 100, 'same') ?? [];
+    });
+    expect(results).toHaveLength(2);
+    expect(results.every(result => result.score !== null)).toBe(true);
+    expect(results[0]!.score).toBeLessThan(countCycle(template, 100)[0]!.score!);
+  });
+
+  it.each([2000, 3000])('counts the same shallow cycle in %ims at a fixed camera frame rate', durationMs => {
+    const counter = createRepetitionCounter();
+    const template = getTemplate();
+    const results = [];
+    for (let ms = 0; ms <= durationMs + 200; ms += 100) {
+      const height = ms <= durationMs ? (1 - Math.cos(2 * Math.PI * ms / durationMs)) / 2 : 0;
+      const result = observeRepetition(counter, template, angles(.4 * height), ms, 'same');
+      if (result) results.push(result);
+    }
+    expect(results).toHaveLength(1);
+  });
+
+  it('holds a set with zero fresh frames even when playback crosses it in one tick', () => {
+    const session = createRepetitionWorkout();
+    const template = getTemplate();
+    const next = { ...segment, startMs: 6000, endMs: 9000 };
+    const plans = [{ segment, template, target: 2 }, { segment: next, template, target: 3 }];
+    const tick = (ms: number) => observeRepetitionPlayback(session, plans, ms, 10000, 1, false);
+    expect(tick(500)).toBe('unchanged');
+    expect(tick(6100)).toBe('waiting');
+    expect(session.current?.result).toMatchObject({ startMs: 1000, count: 0, target: 2 });
+    finishRepetitionSet(session);
+    expect(tick(6100)).toBe('started');
+    expect(session.current?.result).toMatchObject({ startMs: 6000, count: 0, target: 3 });
+    expect(tick(9000)).toBe('waiting');
+    finishRepetitionSet(session);
+    expect(summarizeRepetitionWorkout(session.completed.values())).toMatchObject({ count: 0, target: 5, sets: 2 });
+
+    discardRepetitionAttempt(session);
+    expect(tick(9500)).toBe('unchanged');
   });
 
   it('gives a smaller full repetition lower quality, and withholds quality if a required joint is hidden', () => {
@@ -187,5 +233,20 @@ describe('repetition annotation', () => {
     const saved = bindRepetitionSource([segment], source);
     expect(keepRepetitionSegments(auto, saved, 11000, source)).toEqual([...saved, { startMs: 6000, endMs: 11000 }]);
     expect(keepRepetitionSegments(auto, saved, 11000, repetitionSourceFingerprint('/video/replacement.mp4'))).toEqual(auto);
+  });
+
+  it('recovers the rest of a historical reference when only its last sample exceeded the true duration', () => {
+    const durationMs = 99980;
+    const final = {
+      startMs: 98000, endMs: 100000,
+      repetitions: { targetCount: 3, sampleStartMs: 98300, sampleEndMs: 100000 },
+    };
+    const doc = { v: 1, model: 'pose_landmarker_heavy' as const, fps: 10, durationMs, width: 640, height: 360, frames: [[0], [99900]] };
+    expect(parseSegments([segment, final], durationMs)).toBeNull();
+    expect(prepareAssessmentReference(doc, [segment, final]).segments).toEqual([
+      segment, { startMs: 98000, endMs: durationMs },
+    ]);
+    expect(keepRepetitionSegments([{ startMs: 0, endMs: durationMs }], [segment, final], durationMs))
+      .toContainEqual(segment);
   });
 });
