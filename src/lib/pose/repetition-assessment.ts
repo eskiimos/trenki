@@ -8,7 +8,7 @@ interface AngleSample { timeMs: number; angles: AssessedAngles }
 interface DriverSample extends AngleSample { value: number }
 type PhaseSample = Partial<AssessedAngles>;
 
-const MIN_SAMPLES = 5;
+const MIN_PHASE_SAMPLES = 5;
 const MIN_EXCURSION_DEG = 15;
 const MIN_COVERAGE = 0.75;
 const MAX_CAPTURE_GAP_MS = 550;
@@ -60,7 +60,7 @@ function findDriver(frames: AngleSample[], key: AssessmentAngleKey): Driver | nu
   });
   const first = samples[0];
   const last = samples.at(-1);
-  if (!first || !last || samples.length < MIN_SAMPLES || samples.length < frames.length * MIN_COVERAGE
+  if (!first || !last || samples.length < MIN_PHASE_SAMPLES || samples.length < frames.length * MIN_COVERAGE
     || first.timeMs - frames[0]!.timeMs > 200 || frames.at(-1)!.timeMs - last.timeMs > 200) return null;
   if (samples.some((sample, index) => index > 0 && sample.timeMs - samples[index - 1]!.timeMs > 350)) return null;
 
@@ -126,7 +126,7 @@ function visibleAtEnoughPhases(phases: PhaseSample[], key: AssessmentAngleKey): 
 }
 
 function buildTemplate(samples: AngleSample[], settings: AssessmentSettings): RepetitionTemplate | null {
-  if (settings.enabled === false || samples.length < MIN_SAMPLES) return null;
+  if (settings.enabled === false || samples.length < MIN_PHASE_SAMPLES) return null;
   const keys = ASSESSMENT_ANGLES.filter(key => settings.weights[key] > 0);
   const drivers = keys.flatMap(key => findDriver(samples, key) ?? []);
   drivers.sort((a, b) => b.excursion * Math.sqrt(settings.weights[b.key]) - a.excursion * Math.sqrt(settings.weights[a.key]));
@@ -248,8 +248,9 @@ export function observeRepetition(
   const baseline = Math.max(anchor.value, point.value);
   const excursion = cycle[peakIndex]!.value - baseline;
   const evidence = cycle.filter(sample => sample.value - baseline >= Math.max(6, template.excursion * 0.13)).length;
-  if (evidence < 2 || cycle.length < MIN_SAMPLES || timeMs - anchor.timeMs < MIN_REPETITION_SAMPLE_MS
+  if (evidence < 2 || timeMs - anchor.timeMs < MIN_REPETITION_SAMPLE_MS
     || peakIndex === 0 || peakIndex === cycle.length - 1
     || excursion < Math.max(10, template.excursion * 0.3)) return null;
-  return { score: scoreCycle(template, cycle, peakIndex) };
+  // Two motion samples between the endpoints confirm a cycle. Scoring needs more phase detail.
+  return { score: cycle.length >= MIN_PHASE_SAMPLES ? scoreCycle(template, cycle, peakIndex) : null };
 }

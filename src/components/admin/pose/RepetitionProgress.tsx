@@ -12,14 +12,15 @@ export default function RepetitionProgress({
   const score = finished ? view.summary.score : set!.lastScore ?? repetitionScore(set!);
   const scored = finished ? view.summary.scored : set!.scored;
   const missingLastScore = !finished && set!.count > 0 && set!.lastScore === null;
+  const scoreLabel = missingLastScore ? 'Средняя техника' : 'Техника';
   return (
     <div className="space-y-1" data-testid="repetition-progress">
       <div role="status" className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
         <span>Повторения <strong className="text-brand tabular-nums">{count} из {target}</strong></span>
-        {score !== null && <span>Техника <strong className="text-brand tabular-nums">{score}%</strong></span>}
+        {score !== null && <span>{scoreLabel} <strong className="text-brand tabular-nums">{score}%</strong></span>}
       </div>
       {finished && scored < count && <p className="m-0 text-xs">Техника оценена для {scored} из {count} повторений.</p>}
-      {missingLastScore && <p className="m-0 text-xs">Для оценки последнего повтора не хватило видимости.</p>}
+      {missingLastScore && <p className="m-0 text-xs">Для оценки последнего повтора не хватило данных с камеры.</p>}
       {!finished && !view.waiting && count >= target && <p className="m-0 text-xs">Цель подхода выполнена.</p>}
       {!finished && view.waiting && <div>
         <p role="status" className="m-0 text-xs">

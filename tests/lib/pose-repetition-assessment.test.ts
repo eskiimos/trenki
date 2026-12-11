@@ -77,6 +77,17 @@ describe('self-paced repetitions', () => {
     expect(results[0]!.score).toBeGreaterThan(80);
   });
 
+  it('counts a cycle with two observed movement poses and a return at low frame rates', () => {
+    const template = getTemplate();
+    const countSparseCycle = (trace: number[]) => {
+      const counter = createRepetitionCounter();
+      return trace.flatMap((value, i) => observeRepetition(counter, template, angles(value), i * 300, 'same') ?? []);
+    };
+
+    expect(countSparseCycle([0, .56, .96, 0])).toEqual([{ score: null }]);
+    expect(countSparseCycle([0, .96, 0])).toEqual([]);
+  });
+
   it('does not count chatter, a half cycle, or a return after the driver joint disappears', () => {
     const template = getTemplate();
     const counter = createRepetitionCounter();
