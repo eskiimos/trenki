@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'fs';
 import path from 'path';
 import { isPoseStorageConfigured, loadPoseFrames, savePoseFrames } from '@/lib/pose-storage';
@@ -16,10 +17,12 @@ function devAllowed(): boolean {
 }
 
 export async function saveReferenceFrames(videoId: string, gzip: Buffer): Promise<string> {
-  if (isPoseStorageConfigured()) return savePoseFrames('references', videoId, gzip);
+  // A new document must never overwrite the frames used by an earlier metadata version.
+  const key = videoId + '-' + randomUUID();
+  if (isPoseStorageConfigured()) return savePoseFrames('references', key, gzip);
   if (!devAllowed()) throw new PoseStorageNotConfigured('S3 не настроен');
   await fs.mkdir(DEV_DIR, { recursive: true });
-  const name = `${videoId.replace(/[^a-zA-Z0-9_-]/g, '')}.json.gz`;
+  const name = `${key.replace(/[^a-zA-Z0-9_-]/g, '')}.json.gz`;
   await fs.writeFile(path.join(DEV_DIR, name), gzip);
   return `${DEV_PREFIX}${name}`;
 }

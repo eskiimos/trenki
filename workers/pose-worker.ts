@@ -9,6 +9,8 @@ import { prisma } from '../src/lib/prisma';
 import type { PoseReferenceJob, Prisma } from '../src/generated/prisma';
 import { downloadObjectToFile, getS3Config, headObjectSize, putObjectBuffer } from '../src/lib/s3';
 import { referenceSource } from '../src/lib/pose/reference-source';
+import { repetitionSourceFingerprint } from '../src/lib/pose/reference-repetitions';
+import { keepRepetitionSegments } from '../src/lib/pose/repetition-segments';
 import { detectSegments } from '../src/lib/pose/segments';
 import { MAX_REFERENCE_GZIP_BYTES, MAX_REFERENCE_JSON_BYTES, POSE_REFERENCE_FORMAT, summarizeReference, validateReferenceDoc, type PoseReferenceDoc } from '../src/lib/pose/reference';
 import { jobCanResume, leaseWhere, POSE_LEASE_MS, POSE_MAX_VIDEO_BYTES, poseRetryDelay, referenceAttemptKey, referenceSnapshotMatches } from '../src/lib/pose/queue-policy';
@@ -64,7 +66,7 @@ async function isCurrent(job: PoseReferenceJob): Promise<boolean> {
 /** Upload to a unique key before this transaction; a rejected result cannot corrupt the old object. */
 export async function commitPoseResult(job: PoseReferenceJob, framesUrl: string, doc: PoseReferenceDoc) {
   const summary = summarizeReference(doc);
-  const segments = detectSegments(doc.frames, doc.durationMs);
+  const detected = detectSegments(doc.frames, doc.durationMs);
   return prisma.$transaction(async (tx) => {
     await tx.$queryRaw`SELECT id FROM videos WHERE id = ${job.videoId} FOR UPDATE`;
     // Lock the lease as well: cancellation/retry and completion serialize.
@@ -72,13 +74,14 @@ export async function commitPoseResult(job: PoseReferenceJob, framesUrl: string,
     const owned = await tx.poseReferenceJob.findFirst({ where: leaseWhere(job) });
     if (!owned) return false;
     const video = await tx.video.findUnique({ where: { id: job.videoId }, select: {
-      videoUrl: true, poseReference: { select: { updatedAt: true } },
+      videoUrl: true, poseReference: { select: { updatedAt: true, segments: true } },
     } });
     if (video?.videoUrl !== job.sourceUrl || !referenceSnapshotMatches(job.referenceUpdatedAt, video.poseReference?.updatedAt ?? null)) {
       await tx.poseReferenceJob.update({ where: { id: job.id }, data: { status: 'CANCELED', runToken: null,
         finishedAt: new Date(), stage: null, error: 'Видео или эталон изменились во время анализа' } });
       return false;
     }
+    const segments = keepRepetitionSegments(detected, video.poseReference?.segments, doc.durationMs, repetitionSourceFingerprint(video.videoUrl));
     const data = { framesUrl, framesEncoding: 'json-gzip', formatVersion: POSE_REFERENCE_FORMAT,
       model: doc.model, fps: doc.fps, ...summary, segments: segments as unknown as Prisma.InputJsonValue };
     await tx.poseReference.upsert({ where: { videoId: job.videoId }, create: { videoId: job.videoId, ...data }, update: data });

@@ -8,6 +8,7 @@
 
 import { frameAngles, hasPose, type AngleKey } from '@/lib/pose/reference';
 import { parseAssessmentSettings, type AssessmentSettings } from './assessment-settings';
+import { parseRepetitionSettings, type RepetitionSettings } from './repetition-settings';
 import { parseSegmentRepeat, type SegmentRepeatSettings } from './coaching-settings';
 
 export interface Segment {
@@ -15,6 +16,7 @@ export interface Segment {
   endMs: number;
   assessment?: AssessmentSettings;
   repeat?: SegmentRepeatSettings;
+  repetitions?: RepetitionSettings;
 }
 
 /** Углы, по которым судим о движении: ноги, таз, руки, корпус. */
@@ -147,13 +149,14 @@ export function normalizeSegments(segments: Segment[], durationMs: number): Segm
       endMs: Math.min(durationMs, Math.round(Math.max(s.startMs, s.endMs))),
       ...(s.assessment ? { assessment: s.assessment } : {}),
       ...(s.repeat ? { repeat: s.repeat } : {}),
+      ...(s.repetitions ? { repetitions: s.repetitions } : {}),
     }))
     .filter((s) => s.endMs > s.startMs)
     .sort((a, b) => a.startMs - b.startMs);
   const out: Segment[] = [];
   for (const s of clean) {
     const last = out[out.length - 1];
-    if (last && s.startMs <= last.endMs && JSON.stringify(last.assessment) === JSON.stringify(s.assessment)
+    if (last && !last.repetitions && !s.repetitions && s.startMs <= last.endMs && JSON.stringify(last.assessment) === JSON.stringify(s.assessment)
       && JSON.stringify(last.repeat) === JSON.stringify(s.repeat)) last.endMs = Math.max(last.endMs, s.endMs);
     else out.push(s);
   }
@@ -184,7 +187,12 @@ export function parseSegments(raw: unknown, durationMs: number): Segment[] | nul
     const normalizedStart = Math.max(0, Math.round(Math.min(Number(startMs), Number(endMs))));
     const repeat = 'repeat' in item ? parseSegmentRepeat(item.repeat, normalizedStart) : undefined;
     if (repeat === null) return null;
-    out.push({ startMs: Number(startMs), endMs: Number(endMs), ...(assessment ? { assessment } : {}), ...(repeat ? { repeat } : {}) });
+    const repetitions = 'repetitions' in item ? parseRepetitionSettings(item.repetitions, {
+      startMs: normalizedStart, endMs: Math.min(durationMs, Math.round(Math.max(Number(startMs), Number(endMs)))),
+    }) : undefined;
+    if (repetitions === null) return null;
+    out.push({ startMs: Number(startMs), endMs: Number(endMs), ...(assessment ? { assessment } : {}),
+      ...(repeat ? { repeat } : {}), ...(repetitions ? { repetitions } : {}) });
   }
   const normalized = normalizeSegments(out, durationMs);
   // Adjacent profiles stay distinct; conflicting overlaps must be corrected explicitly.

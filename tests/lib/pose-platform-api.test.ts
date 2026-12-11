@@ -47,7 +47,7 @@ const video = (id = 'platform-video', videoUrl = 's3://videos/ready.mp4') => ({
 beforeEach(() => {
   vi.resetAllMocks();
   mocks.admin.mockResolvedValue(null);
-  mocks.transaction.mockImplementation((fn) => fn({ $queryRaw: mocks.queryRaw, poseReference: { upsert: mocks.upsert, findUnique: mocks.referenceFind, update: mocks.referenceUpdate } }));
+  mocks.transaction.mockImplementation((fn) => fn({ $queryRaw: mocks.queryRaw, video: { findUnique: mocks.findUnique, findUniqueOrThrow: mocks.findUnique }, poseReference: { upsert: mocks.upsert, findUnique: mocks.referenceFind, update: mocks.referenceUpdate } }));
   mocks.resolveVideoUrl.mockResolvedValue('https://storage.example.test/playback.mp4');
   mocks.sessionUserId.mockResolvedValue('admin-user');
   vi.stubEnv('S3_ENDPOINT', 'https://storage.example.test');
@@ -199,6 +199,18 @@ describe('настройки оценки рабочих отрезков', () =
     expect(mocks.transaction).not.toHaveBeenCalled();
     expect(mocks.referenceUpdate).not.toHaveBeenCalled();
   });
+  it('привязывает разметку повторений к исходному файлу и возвращает её после сохранения', async () => {
+    mocks.referenceFind.mockResolvedValue({ durationSec: 10, updatedAt: new Date('2026-10-10T10:00:00.000Z') });
+    mocks.findUnique.mockResolvedValue(video());
+    mocks.referenceUpdate.mockResolvedValue({ updatedAt: new Date('2026-10-10T10:01:00.000Z') });
+    const repetitions = { targetCount: 6, sampleStartMs: 100, sampleEndMs: 1800 };
+    const result = await saveSegments(upload({ segments: [{ startMs: 0, endMs: 9000, repetitions }] }), ctx);
+    expect(result.status).toBe(200);
+    const response = await result.json();
+    expect(response.segments[0].repetitions).toEqual({ ...repetitions, sourceFingerprint: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(mocks.referenceUpdate).toHaveBeenCalledWith(expect.objectContaining({ data: { segments: response.segments } }));
+  });
+
   it('не накладывает устаревшие правки на заменённый эталон или изменения другого администратора', async () => {
     mocks.referenceFind.mockResolvedValue({ durationSec: 10, updatedAt: new Date('2026-10-10T10:01:00.000Z') });
     const result = await saveSegments(upload({ segments: [{ startMs: 0, endMs: 1000 }], expectedUpdatedAt: '2026-10-10T10:00:00.000Z' }), ctx);

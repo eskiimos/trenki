@@ -28,6 +28,7 @@ import { workoutModulePath, workoutPath } from '@/lib/training/workout-navigatio
 import type { VideoAssessment as AssessmentMetadata } from '@/lib/pose/video-assessment';
 
 import VideoAssessment from '@/components/video/VideoAssessment';
+import type { RepetitionVideoControls } from '@/components/admin/pose/useRepetitionWorkout';
 
 type SafariFullscreenVideo = HTMLVideoElement & {
   webkitSupportsFullscreen?: boolean;
@@ -227,6 +228,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   const landscapeLockRef = useRef(false);
   const [cameraPlaybackKey, setCameraPlaybackKey] = useState<string | null>(null);
   const cameraActive = cameraPlaybackKey === playbackKey;
+  const repetitionControls = useRef<RepetitionVideoControls | null>(null);
   const handleCameraChange = useCallback((active: boolean) => {
     setCameraPlaybackKey(active ? playbackKey : null);
   }, [playbackKey]);
@@ -590,6 +592,7 @@ export default function VideoPage({ params }: VideoPageProps) {
     mediaKey: `${playbackKey}:${kinescopeDirectUrl || videoData?.videoUrl || ''}`,
     segments: repeatSegments,
     enabled: repeatEnabled,
+    repetitionControls,
     onEndReady: () => handleVideoEnded(),
   });
 
@@ -1058,6 +1061,7 @@ export default function VideoPage({ params }: VideoPageProps) {
   }, [canSeek]);
 
   const togglePlay = () => {
+    if (repetitionControls.current?.continueEarly()) return;
     if (videoRef.current) {
       if (fromWorkout && sessionId && !resumeAppliedRef.current) return;
       if (isPlaying) {
@@ -1554,6 +1558,7 @@ export default function VideoPage({ params }: VideoPageProps) {
         <VideoAssessment key={playbackKey} videoId={videoId} videoRef={videoRef} position={currentTime}
           fillPlayer={fillPlayer} fullscreen={fillPlayer} playing={isPlaying}
           onCameraChange={handleCameraChange} onToggleFullscreen={toggleFullscreen} onTogglePlayback={togglePlay}
+          repetitionControls={repetitionControls} onHeldSetFinished={repeatPlayback.afterHeldSet} onDeferredPlaybackEnd={repeatPlayback.onEnded}
           assessment={!isLoading && !isKinescopeLoading && !waitingForWorkout ? assessment ?? null : null}>
         <div className={fillPlayer ? 'h-full min-h-0 flex-1 bg-black' : 'bg-black'}>
           <div
@@ -1730,7 +1735,7 @@ export default function VideoPage({ params }: VideoPageProps) {
                   // Проверяем живой video.paused, а НЕ React-стейт isPlaying
                   // (на Android canplay после ребуфера срабатывает часто, а
                   // stale isPlaying приводил к лишним play() и дёрганью статуса).
-                  if (video.paused && !video.ended && resumeAfterSeekRef.current) {
+                  if (video.paused && !video.ended && resumeAfterSeekRef.current && !repetitionControls.current?.isWaiting()) {
                     video.play().then(() => {
                       setIsPlaying(true);
                     }).catch(err => {

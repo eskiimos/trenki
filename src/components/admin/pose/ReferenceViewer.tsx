@@ -9,6 +9,8 @@ import { Eye, EyeOff, RotateCcw, RotateCw } from 'lucide-react';
 import { AdminButton } from '@/components/admin/ui';
 import { ANGLE_LABELS, frameAngles, frameIndexAt, type AngleKey, type PoseReferenceDoc } from '@/lib/pose/reference';
 import { detectSegments, type Segment } from '@/lib/pose/segments';
+import { keepRepetitionSegments } from '@/lib/pose/repetition-segments';
+import { previewRepetitionTemplate } from '@/lib/pose/repetition-assessment';
 import { clampReferenceSeek } from '@/lib/pose/reference-playback';
 import { formatSegmentTime } from '@/lib/pose/segment-editor';
 import { assessmentPreset, visibleAssessmentPoints } from '@/lib/pose/assessment-settings';
@@ -196,11 +198,12 @@ export default function ReferenceViewer({
         durationMs={durationMs}
         initial={segments}
         onChange={setWorkingSegments}
+        checkRepetitionSample={doc ? segment => previewRepetitionTemplate(doc, segment) !== null : null}
         currentMs={currentMs}
         getCurrentMs={getCurrentMs}
         playbackReady={mediaReady}
         onSeek={seek}
-        onAuto={doc ? () => detectSegments(doc.frames, doc.durationMs) : null}
+        onAuto={doc ? current => keepRepetitionSegments(detectSegments(doc.frames, doc.durationMs), current, doc.durationMs) : null}
         onSave={async (next) => {
           try {
             const res = await fetch(`/api/admin/pose-references/${videoId}/segments`, {

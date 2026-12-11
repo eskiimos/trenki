@@ -8,6 +8,8 @@ import { resolveVideoUrl } from '@/lib/s3';
 import { logger } from '@/lib/logger';
 import { referenceSource } from '@/lib/pose/reference-source';
 import { PoseStorageNotConfigured, saveReferenceFrames } from '@/lib/pose/reference-storage';
+import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
+import { keepRepetitionSegments } from '@/lib/pose/repetition-segments';
 import { detectSegments } from '@/lib/pose/segments';
 import {
   MAX_REFERENCE_GZIP_BYTES,
@@ -113,7 +115,7 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
   const summary = summarizeReference(doc);
   // Рабочие отрезки размечаем сразу: без них оценка считала бы объяснения
   // частью упражнения. Админ потом правит их на таймлайне.
-  const segments = detectSegments(doc.frames, doc.durationMs);
+  const detected = detectSegments(doc.frames, doc.durationMs);
   try {
     const framesUrl = await saveReferenceFrames(video.id, gzip);
     const data = {
@@ -122,21 +124,26 @@ export async function PUT(request: NextRequest, ctx: Ctx) {
       model: doc.model,
       fps: doc.fps,
       ...summary,
-      // Prisma ждёт JSON-значение, а не наш тип
-      segments: segments as unknown as Prisma.InputJsonValue,
       createdById: await getSessionUserId(request),
     };
     const reference = await prisma.$transaction(async (tx) => {
       // Same lock as the background writer: a manual save wins or causes its stale result to be rejected.
       await tx.$queryRaw`SELECT id FROM videos WHERE id = ${video.id} FOR UPDATE`;
+      const current = await tx.video.findUnique({ where: { id: video.id }, select: {
+        videoUrl: true, poseReference: { select: { segments: true } },
+      } });
+      if (!current || current.videoUrl !== video.videoUrl) return null;
+      const segments = keepRepetitionSegments(detected, current.poseReference?.segments, doc.durationMs, repetitionSourceFingerprint(current.videoUrl));
+      const next = { ...data, segments: segments as unknown as Prisma.InputJsonValue };
       return tx.poseReference.upsert({
         where: { videoId: video.id },
-        create: { videoId: video.id, ...data },
-        update: data,
+        create: { videoId: video.id, ...next },
+        update: next,
         select: REFERENCE_SELECT,
       });
     });
-    logger.info('pose reference saved', { videoId: video.id, ...summary, segments: segments.length, gzipBytes: gzip.length });
+    if (!reference) return NextResponse.json({ error: 'Видео изменилось. Откройте эталон заново.' }, { status: 409 });
+    logger.info('pose reference saved', { videoId: video.id, ...summary, gzipBytes: gzip.length });
     return NextResponse.json({ reference });
   } catch (error) {
     if (error instanceof PoseStorageNotConfigured) {

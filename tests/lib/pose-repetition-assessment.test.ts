@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+import type { AssessedAngles, PreparedAssessmentReference } from '@/lib/pose/assessment';
+import { ASSESSMENT_ANGLES, assessmentPreset } from '@/lib/pose/assessment-settings';
+import { createRepetitionCounter, observeRepetition, prepareRepetitionTemplates, type RepetitionTemplate } from '@/lib/pose/repetition-assessment';
+import {
+  advanceRepetitionPlayback, createRepetitionWorkout, discardRepetitionAttempt, finishRepetitionSet,
+  recordRepetitionFrame, startRepetitionSet, summarizeRepetitionWorkout,
+} from '@/lib/pose/repetition-workout';
+import { bindRepetitionSource, repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
+import { keepRepetitionSegments } from '@/lib/pose/repetition-segments';
+import { editSegmentRange, moveSegmentBoundary } from '@/lib/pose/segment-editor';
+import { parseSegments, type Segment } from '@/lib/pose/segments';
+
+const SAMPLE = [0, 0, .08, .22, .45, .68, .87, 1, 1, .95, .76, .52, .31, .12, 0, 0];
+const segment: Segment = {
+  startMs: 1000, endMs: 6000, repetitions: { targetCount: 2, sampleStartMs: 1000, sampleEndMs: 2500 },
+  assessment: {
+    ...assessmentPreset(), profile: 'custom',
+    weights: { kneeL: 2, kneeR: 0, hipL: 1, hipR: 0, shoulderL: 0, shoulderR: 0, elbowL: 0, elbowR: 0, trunk: 0 },
+    requiredAngles: ['kneeL', 'hipL'],
+  },
+};
+
+function angles(progress: number, side = 'L', hipVisible = true): AssessedAngles {
+  return {
+    ...Object.fromEntries(ASSESSMENT_ANGLES.map(key => [key, null])),
+    ['knee' + side]: 170 - 74 * progress,
+    ['hip' + side]: hipVisible ? 166 - 51 * progress ** 2 : null,
+  } as AssessedAngles;
+}
+
+function reference(movement = SAMPLE): PreparedAssessmentReference {
+  const frames = movement.map((progress, index) => ({ timeMs: 1000 + index * 100, hasPose: true, angles: angles(progress) }));
+  return { durationMs: 6000, frames, times: frames.map(frame => [frame.timeMs]), segments: [segment] };
+}
+
+function getTemplate(): RepetitionTemplate {
+  const template = prepareRepetitionTemplates(reference()).get(segment.startMs);
+  expect(template).toBeDefined();
+  return template!;
+}
+
+function countCycle(template: RepetitionTemplate, intervalMs: number, amplitude = 1, mirror = false, hipVisible = true) {
+  const counter = createRepetitionCounter();
+  return SAMPLE.flatMap((progress, index) =>
+    observeRepetition(counter, template, angles(progress * amplitude, mirror ? 'R' : 'L', hipVisible),
+      index * intervalMs, mirror ? 'opposite' : 'same') ?? []);
+}
+
+describe('self-paced repetitions', () => {
+  it('counts the same cycle at different camera speeds with comparable quality and correct mirrored side', () => {
+    const template = getTemplate();
+    const fast = countCycle(template, 65);
+    const slow = countCycle(template, 230, 1, true);
+    expect(fast).toHaveLength(1);
+    expect(slow).toHaveLength(1);
+    expect(fast[0]!.score).toBeGreaterThanOrEqual(90);
+    expect(slow[0]!.score).toBe(fast[0]!.score);
+  });
+
+  it('gives a smaller full repetition lower quality, and withholds quality if a required joint is hidden', () => {
+    const template = getTemplate();
+    const full = countCycle(template, 100)[0]!;
+    const shallow = countCycle(template, 100, .55);
+    expect(shallow).toHaveLength(1);
+    expect(shallow[0]!.score).toBeLessThan(full.score! - 10);
+    expect(countCycle(template, 100, 1, false, false)).toEqual([{ score: null }]);
+  });
+
+  it('preserves a short but observed turnaround at five frames per second', () => {
+    const template = getTemplate();
+    const counter = createRepetitionCounter();
+    const trace = [0, .18, .58, .98, .36, 0, 0];
+    const results = trace.flatMap((value, i) => observeRepetition(counter, template, angles(value), i * 200, 'same') ?? []);
+    expect(results).toHaveLength(1);
+    expect(results[0]!.score).toBeGreaterThan(80);
+  });
+
+  it('does not count chatter, a half cycle, or a return after the driver joint disappears', () => {
+    const template = getTemplate();
+    const counter = createRepetitionCounter();
+    const hidden = Object.fromEntries(ASSESSMENT_ANGLES.map(key => [key, null])) as AssessedAngles;
+    const trace = [...Array(10).fill(0.03), .3, .7, 1, null, null, null, null, null, null, .65, .3, .06, 0];
+    const results = trace.flatMap((value, i) => observeRepetition(counter, template, value === null ? hidden : angles(value), i * 100, 'same') ?? []);
+    expect(results).toEqual([]);
+  });
+
+  it('falls back to the timed matcher for still or multi-cycle templates', () => {
+    expect(prepareRepetitionTemplates(reference(SAMPLE.map(() => .1))).size).toBe(0);
+    expect(prepareRepetitionTemplates(reference([0, .15, .55, 1, 1, .5, .15, 0, .15, .55, 1, 1, .5, .15, 0, 0])).size).toBe(0);
+  });
+
+  it('can finish on the camera while the player is paused before the native end', () => {
+    const session = createRepetitionWorkout();
+    startRepetitionSet(session, { segment, template: getTemplate(), target: 2 });
+    const feed = (offset: number) => SAMPLE.forEach((value, i) => recordRepetitionFrame(session, angles(value), offset + i * 100, 'same', true));
+    feed(0);
+    expect(advanceRepetitionPlayback(session, 5700, 6000, 1, false)).toBe('unchanged');
+    expect(advanceRepetitionPlayback(session, 5850, 6000, 1, false)).toBe('waiting');
+    expect(session.current?.result.count).toBe(1);
+    feed(1600);
+    expect(session.current?.result.count).toBe(2);
+
+    finishRepetitionSet(session);
+    startRepetitionSet(session, { segment, template: getTemplate(), target: 2 });
+    expect(session.current).toBeNull();
+    expect(summarizeRepetitionWorkout(session.completed.values())).toMatchObject({ target: 2, count: 2, scored: 2, sets: 1 });
+
+    discardRepetitionAttempt(session);
+    startRepetitionSet(session, { segment, template: getTemplate(), target: 2 });
+    feed(4000);
+    finishRepetitionSet(session);
+    expect(summarizeRepetitionWorkout(session.completed.values())).toMatchObject({ target: 2, count: 1, sets: 1 });
+  });
+});
+
+describe('repetition annotation', () => {
+  it('keeps adjacent annotated sets distinct and rejects invalid quantities and bounds', () => {
+    const next = {
+      ...segment, startMs: 6000, endMs: 10000,
+      repetitions: { targetCount: 2, sampleStartMs: 6400, sampleEndMs: 8200 },
+    };
+    expect(parseSegments([segment, next], 10000)).toEqual([segment, next]);
+    expect(parseSegments([{ ...segment, repetitions: { ...segment.repetitions, targetCount: 2.5 } }], 10000)).toBeNull();
+    expect(parseSegments([{ ...segment, repetitions: { ...segment.repetitions, sampleEndMs: 6300 } }], 10000)).toBeNull();
+    expect(editSegmentRange([segment], 0, 1700, 6100, 10000)).toHaveProperty('error');
+    expect(moveSegmentBoundary([segment], 0, 'end', 2000, 10000)[0]!.endMs).toBe(2500);
+  });
+
+  it('retains the manually configured range on reanalysis of the same recording only', () => {
+    const auto = [{ startMs: 0, endMs: 11000 }];
+    const source = repetitionSourceFingerprint('/video/squat.mp4');
+    const saved = bindRepetitionSource([segment], source);
+    expect(keepRepetitionSegments(auto, saved, 11000, source)).toEqual([...saved, { startMs: 6000, endMs: 11000 }]);
+    expect(keepRepetitionSegments(auto, saved, 11000, repetitionSourceFingerprint('/video/replacement.mp4'))).toEqual(auto);
+  });
+});

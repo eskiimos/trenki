@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@/generated/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
 import { logger } from '@/lib/logger';
+import { bindRepetitionSource, repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { MAX_SEGMENTS, parseSegments } from '@/lib/pose/segments';
 
 export const dynamic = 'force-dynamic';
@@ -10,7 +11,7 @@ export const dynamic = 'force-dynamic';
 /**
  * PUT /api/admin/pose-references/[videoId]/segments — рабочие отрезки эталона
  * (упражнение без объяснений и пауз), поправленные админом на таймлайне.
- * Body: { segments: [{ startMs, endMs, assessment? }], expectedUpdatedAt? }. Только админ.
+ * Body: { segments: [{ startMs, endMs, assessment?, repetitions? }], expectedUpdatedAt? }. Только админ.
  */
 export async function PUT(request: NextRequest, ctx: { params: Promise<{ videoId: string }> }) {
   const denied = await requireAdminAsync(request);
@@ -30,7 +31,7 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ videoId
   const segments = parseSegments(body?.segments, Math.round(reference.durationSec * 1000));
   if (!segments) {
     return NextResponse.json(
-      { error: `Неверная разметка или настройки оценки (отрезков не больше ${MAX_SEGMENTS}, разные профили не должны пересекаться)` },
+      { error: `Неверная разметка, настройки оценки или образец повторения (отрезков не больше ${MAX_SEGMENTS}, разные профили не должны пересекаться)` },
       { status: 400 },
     );
   }
@@ -44,12 +45,16 @@ export async function PUT(request: NextRequest, ctx: { params: Promise<{ videoId
       if (body.expectedUpdatedAt !== undefined && current.updatedAt.toISOString() !== body.expectedUpdatedAt) return { conflict: true } as const;
       const normalized = parseSegments(body.segments, Math.round(current.durationSec * 1000));
       if (!normalized) return { invalid: true } as const;
+      const video = normalized.some(segment => segment.repetitions)
+        ? await tx.video.findUniqueOrThrow({ where: { id: videoId }, select: { videoUrl: true } })
+        : null;
+      const bound = video ? bindRepetitionSource(normalized, repetitionSourceFingerprint(video.videoUrl)) : normalized;
       const updated = await tx.poseReference.update({
         where: { videoId },
-        data: { segments: normalized as unknown as Prisma.InputJsonValue },
+        data: { segments: bound as unknown as Prisma.InputJsonValue },
         select: { updatedAt: true },
       });
-      return { segments: normalized, updatedAt: updated.updatedAt };
+      return { segments: bound, updatedAt: updated.updatedAt };
     });
     if (!saved) return NextResponse.json({ error: 'Эталона нет' }, { status: 404 });
     if ('conflict' in saved) return NextResponse.json({ error: 'Эталон или разметка уже изменились. Обновите страницу перед сохранением.' }, { status: 409 });

@@ -1,0 +1,118 @@
+import type { AssessedAngles, AssessmentSideMode } from './assessment';
+import { createRepetitionCounter, observeRepetition, type RepetitionCounter, type RepetitionTemplate } from './repetition-assessment';
+import type { Segment } from './segments';
+
+export interface RepetitionPlan {
+  segment: Segment;
+  template: RepetitionTemplate;
+  target: number;
+}
+
+export interface RepetitionSetResult {
+  startMs: number;
+  target: number;
+  count: number;
+  scored: number;
+  scoreTotal: number;
+  lastScore: number | null;
+}
+
+interface Attempt {
+  plan: RepetitionPlan;
+  counter: RepetitionCounter;
+  result: RepetitionSetResult;
+  waiting: boolean;
+  visible: boolean | null;
+}
+
+export interface RepetitionWorkout {
+  current: Attempt | null;
+  completed: Map<number, RepetitionSetResult>;
+  releasedStartMs: number | null;
+}
+
+export const createRepetitionWorkout = (): RepetitionWorkout => ({
+  current: null, completed: new Map(), releasedStartMs: null,
+});
+
+export function startRepetitionSet(workout: RepetitionWorkout, plan: RepetitionPlan): void {
+  if (workout.current || workout.releasedStartMs === plan.segment.startMs) return;
+  workout.completed.delete(plan.segment.startMs);
+  workout.current = {
+    plan, counter: createRepetitionCounter(), waiting: false, visible: null,
+    result: { startMs: plan.segment.startMs, target: plan.target, count: 0, scored: 0, scoreTotal: 0, lastScore: null },
+  };
+}
+
+export function recordRepetitionFrame(
+  workout: RepetitionWorkout, angles: AssessedAngles, timeMs: number, side: AssessmentSideMode, visible: boolean,
+): boolean {
+  const attempt = workout.current;
+  if (!attempt) return false;
+  const visibilityChanged = attempt.visible !== visible;
+  attempt.visible = visible;
+  const repetition = observeRepetition(attempt.counter, attempt.plan.template, angles, timeMs, side);
+  if (!repetition) return visibilityChanged;
+  const { score } = repetition;
+  const previous = attempt.result;
+  attempt.result = {
+    ...previous, count: previous.count + 1, lastScore: score,
+    scored: previous.scored + (score === null ? 0 : 1), scoreTotal: previous.scoreTotal + (score ?? 0),
+  };
+  return true;
+}
+
+export function finishRepetitionSet(workout: RepetitionWorkout): RepetitionSetResult | null {
+  const attempt = workout.current;
+  if (!attempt) return null;
+  workout.completed.set(attempt.result.startMs, attempt.result);
+  workout.releasedStartMs = attempt.result.startMs;
+  workout.current = null;
+  return attempt.result;
+}
+
+export function discardRepetitionAttempt(workout: RepetitionWorkout): void {
+  workout.current = null;
+  workout.releasedStartMs = null;
+}
+
+export function interruptRepetitionMotion(workout: RepetitionWorkout, unavailable: boolean): boolean {
+  const attempt = workout.current;
+  if (!attempt) return false;
+  attempt.counter = createRepetitionCounter();
+  if (!unavailable || attempt.visible === false) return false;
+  attempt.visible = false;
+  return true;
+}
+
+export function advanceRepetitionPlayback(
+  workout: RepetitionWorkout, positionMs: number, durationMs: number, playbackRate: number, ended: boolean,
+): 'unchanged' | 'finished' | 'waiting' {
+  const attempt = workout.current;
+  if (!attempt || attempt.waiting) return 'unchanged';
+  const { segment } = attempt.plan;
+  // Leave time before the native ended event when the last exercise reaches the end of the video.
+  const finalLeadMs = 180 * Math.max(1, playbackRate);
+  const boundary = durationMs > 0 && durationMs - segment.endMs <= finalLeadMs
+    ? Math.min(segment.endMs, Math.max(segment.startMs + 1, durationMs - finalLeadMs))
+    : segment.endMs;
+  if (positionMs < boundary && !ended) return 'unchanged';
+  if (attempt.result.count >= attempt.result.target) {
+    finishRepetitionSet(workout);
+    return 'finished';
+  }
+  attempt.waiting = true;
+  return 'waiting';
+}
+
+export function summarizeRepetitionWorkout(results: Iterable<RepetitionSetResult>) {
+  let target = 0, count = 0, scored = 0, scoreTotal = 0, sets = 0;
+  for (const result of results) {
+    target += result.target;
+    count += result.count;
+    scored += result.scored;
+    scoreTotal += result.scoreTotal;
+    sets++;
+  }
+  return { target, count, scored, sets, score: scored ? Math.round(scoreTotal / scored) : null };
+}

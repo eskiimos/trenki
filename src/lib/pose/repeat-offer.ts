@@ -38,6 +38,8 @@ export interface RepeatOfferInput {
   playbackRate?: number;
   /** True only for a natural video end, not manual finish. Keeps a last-set offer alive. */
   ended?: boolean;
+  /** A set that reached its video boundary and finished while the video was paused. */
+  completedSetStartMs?: number;
 }
 
 const tracked = (segment: RepeatableSegment) => segment.assessment?.enabled !== false;
@@ -65,17 +67,20 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
       && (input.ended && videoElapsed === 0 || Math.abs(videoElapsed - elapsed * rate) <= 350);
     if (!continuous) resetRepeatOffers(state);
   }
-  // A direct seek into an already completed interval cannot create a candidate.
-  if (state.previous && state.activeIndex !== null) {
-    const segment = segments[state.activeIndex];
-    if (segment && tracked(segment) && repeatIsValid(segment)
-      && state.previous.mediaMs < segment.endMs && mediaMs >= segment.endMs) {
-      state.pending = {
-        segmentIndex: state.activeIndex, seekToMs: segment.repeat!.seekToMs,
-        dueAtMs: nowMs + segment.repeat!.promptDelayMs, durationMs: segment.repeat!.promptDurationMs,
-        signature: signature(segment), shownAtMs: null,
-      };
-    }
+  // Ordinary offers require a continuous crossing; a held set has already reached its boundary.
+  const completedIndex = input.completedSetStartMs === undefined
+    ? state.activeIndex
+    : segments.findIndex(segment => segment.startMs === input.completedSetStartMs);
+  const completed = completedIndex === null ? undefined : segments[completedIndex];
+  const crossed = input.completedSetStartMs !== undefined
+    || (completed && state.previous && state.previous.mediaMs < completed.endMs && mediaMs >= completed.endMs);
+  if (completedIndex !== null && completed && crossed && tracked(completed) && repeatIsValid(completed)) {
+    const rules = completed.repeat!;
+    state.pending = {
+      segmentIndex: completedIndex, seekToMs: rules.seekToMs,
+      dueAtMs: nowMs + rules.promptDelayMs, durationMs: rules.promptDurationMs,
+      signature: signature(completed), shownAtMs: null,
+    };
   }
   state.previous = { mediaMs, nowMs };
   state.activeIndex = currentIndex < 0 ? null : currentIndex;

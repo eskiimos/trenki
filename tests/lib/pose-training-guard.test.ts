@@ -33,6 +33,18 @@ describe('reference-aware training auto pause', () => {
     expect(result.reason).toBe('stationary');
     expect(result.stationaryMs).toBe(5000);
   });
+  it('uses the athlete’s motion for a self-paced set and still pauses for poor framing after the goal', () => {
+    const state = createTrainingGuardState();
+    const run = (t: number, stationaryPolicy: 'athlete' | 'off', missing = false) => evaluateTrainingGuard(state, {
+      cameraFrame: missing ? [t] : pose(t), settings: rules, timestampMs: t, mediaMs: t, enabled: true, signature: 'self-paced', stationaryPolicy,
+    });
+    for (let t = 0; t < 5600; t += 100) expect(run(t, 'athlete').reason).toBeNull();
+    expect(run(5600, 'athlete').reason).toBe('stationary');
+    for (let t = 5700; t < 12000; t += 100) expect(run(t, 'off').reason).toBeNull();
+    for (let t = 12000; t < 17000; t += 100) expect(run(t, 'off', true).reason).toBeNull();
+    expect(run(17000, 'off', true).reason).toBe('missing');
+  });
+
   it('does not mistake static holds and small reference jitter for stopping', () => {
     const state = createTrainingGuardState();
     for (let t = 0; t <= 10000; t += 200) {

@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
 import { gateVideoContent } from '@/lib/video-content-access';
+import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { assessmentReferenceSelect, videoAssessment, videoAssessmentSelect } from '@/lib/pose/video-assessment';
 import { resolveVideoUrl, deleteS3ObjectsByUrls, isOwnStorageUrl, isS3Url } from '@/lib/s3';
 import { isRawUploadUrl, planUrlUpdate } from '@/lib/media/url-plan';
@@ -89,7 +90,7 @@ export async function GET(
     const { poseReference, isPublished, videoTags, poseTrackingEnabled, ...publicVideo } = video;
     const assessment = videoAssessment({
       poseReference, poseTrackingEnabled, videoTags, isPublished, tags: publicVideo.tags,
-    });
+    }, repetitionSourceFingerprint(publicVideo.videoUrl));
 
     // Файлы из собственного S3 хранятся как s3://<key> — резолвим в presigned
     // GET (6 ч) только здесь, ПОСЛЕ paywall-гейта выше. Kinescope-URL — как есть.

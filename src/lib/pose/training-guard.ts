@@ -1,8 +1,8 @@
-import { assessmentAngles } from './assessment';
+import { assessmentAngles, type AssessedAngles } from './assessment';
 import { ASSESSMENT_ANGLES, OPPOSITE, type AssessmentAngleKey, type AssessmentSettings } from './assessment-settings';
 import { hasPose } from './reference';
 
-/** Experimental thresholds: pause only on clearly moving references, never on static holds. */
+/** Pause thresholds for confirmed tracking loss and inactivity. */
 export const TRAINING_GUARD = {
   missingMs: 5000,
   stationaryMs: 5000,
@@ -14,7 +14,6 @@ export const TRAINING_GUARD = {
   maximumReferenceDistanceMs: 200,
 } as const;
 
-type Angles = Record<AssessmentAngleKey, number | null>;
 export type TrainingPauseReason = 'missing' | 'stationary';
 const RESUME_COUNTDOWN_MS = 3000;
 const STATIONARY_RECOVERY_MS = 500;
@@ -31,8 +30,8 @@ export function createTrainingRecovery(reason: TrainingPauseReason, stoppedFrame
   return { reason, stoppedFrame, visibleSince: null, previousAt: null, moved: false };
 }
 
-function observeCamera(frame: number[], settings: AssessmentSettings, sideMode: 'same' | 'opposite') {
-  const angles = assessmentAngles(frame);
+function observeCamera(frame: number[], settings: AssessmentSettings, sideMode: 'same' | 'opposite', suppliedAngles?: AssessedAngles) {
+  const angles = suppliedAngles ?? assessmentAngles(frame);
   const keys = ASSESSMENT_ANGLES.filter(key => settings.weights[key] > 0);
   const keyFor = (key: AssessmentAngleKey) => sideMode === 'opposite' ? OPPOSITE[key] : key;
   const weight = keys.reduce((sum, key) => sum + settings.weights[key], 0);
@@ -90,7 +89,7 @@ export function advanceTrainingRecovery(
   }
   return Math.max(0, Math.ceil((RESUME_COUNTDOWN_MS - visibleMs) / 1000));
 }
-type MotionSample = { time: number; reference: Angles; camera: Angles };
+type MotionSample = { time: number; reference: AssessedAngles | null; camera: AssessedAngles };
 export interface TrainingGuardState {
   signature: string | null;
   previous: { timestampMs: number; mediaMs: number } | null;
@@ -109,6 +108,7 @@ export function resetTrainingGuard(state: TrainingGuardState): void {
 
 export interface TrainingGuardInput {
   cameraFrame: number[];
+  cameraAngles?: AssessedAngles;
   referenceFrame?: number[];
   settings: AssessmentSettings;
   timestampMs: number;
@@ -119,6 +119,8 @@ export interface TrainingGuardInput {
   enabled: boolean;
   /** Include segment identity and settings so timers cannot cross exercise boundaries. */
   signature: string;
+  /** Self-paced work uses camera motion alone until the goal is reached. */
+  stationaryPolicy?: 'athlete' | 'off';
 }
 
 export interface TrainingGuardResult {
@@ -151,7 +153,7 @@ export function evaluateTrainingGuard(state: TrainingGuardState, input: Training
   state.previous = { timestampMs: now, mediaMs };
   const {
     angles: camera, keys: enabledAngles, keyFor: cameraKey, weight: enabledWeight, usable: usableCamera,
-  } = observeCamera(input.cameraFrame, settings, input.sideMode ?? 'same');
+  } = observeCamera(input.cameraFrame, settings, input.sideMode ?? 'same', input.cameraAngles);
   if (enabledWeight === 0) {
     resetTrainingGuard(state);
     return noPause();
@@ -164,17 +166,24 @@ export function evaluateTrainingGuard(state: TrainingGuardState, input: Training
     return { ...noPause(), missingMs, reason: missingMs >= TRAINING_GUARD.missingMs ? 'missing' : null };
   }
   state.missingSinceMs = null;
-  const rawReference = input.referenceFrame;
-  const reference = rawReference && hasPose(rawReference) && Math.abs(rawReference[0] - mediaMs) <= TRAINING_GUARD.maximumReferenceDistanceMs
-    ? assessmentAngles(rawReference) : null;
-  const comparable = reference ? enabledAngles.filter(key => reference[key] !== null && camera[cameraKey(key)] !== null) : [];
-  const comparableWeight = comparable.reduce((sum, key) => sum + settings.weights[key], 0);
-  if (!reference || comparableWeight / enabledWeight < 0.75 || !settings.requiredAngles.every(key => settings.weights[key] <= 0 || reference[key] !== null)) {
+  if (input.stationaryPolicy === 'off') {
     state.samples = [];
     state.stationarySinceMs = null;
     return noPause();
   }
-  const alignedCamera = Object.fromEntries(ASSESSMENT_ANGLES.map(key => [key, camera[cameraKey(key)]])) as Angles;
+  const selfPaced = input.stationaryPolicy === 'athlete';
+  const rawReference = input.referenceFrame;
+  const reference = !selfPaced && rawReference && hasPose(rawReference) && Math.abs(rawReference[0] - mediaMs) <= TRAINING_GUARD.maximumReferenceDistanceMs
+    ? assessmentAngles(rawReference) : null;
+  const comparable = enabledAngles.filter(key => camera[cameraKey(key)] !== null && (selfPaced || reference?.[key] != null));
+  const comparableWeight = comparable.reduce((sum, key) => sum + settings.weights[key], 0);
+  const referenceUsable = selfPaced || (reference && settings.requiredAngles.every(key => settings.weights[key] <= 0 || reference[key] !== null));
+  if (!referenceUsable || comparableWeight / enabledWeight < 0.75) {
+    state.samples = [];
+    state.stationarySinceMs = null;
+    return noPause();
+  }
+  const alignedCamera = Object.fromEntries(ASSESSMENT_ANGLES.map(key => [key, camera[cameraKey(key)]])) as AssessedAngles;
   state.samples.push({ time: now, camera: alignedCamera, reference });
   state.samples = state.samples.filter(sample => now - sample.time <= TRAINING_GUARD.windowMs).slice(-60);
   if (state.samples.length < 3 || now - state.samples[0].time < TRAINING_GUARD.minimumWindowMs) {
@@ -185,16 +194,17 @@ export function evaluateTrainingGuard(state: TrainingGuardState, input: Training
   const excursion = (kind: 'camera' | 'reference') => {
     let sum = 0, weight = 0;
     for (const key of comparable) {
-      const values = state.samples.map(sample => sample[kind][key]).filter((value): value is number => value !== null);
+      const values = state.samples.map(sample => sample[kind]?.[key] ?? null).filter((value): value is number => value !== null);
       if (values.length !== state.samples.length) continue;
       sum += (Math.max(...values) - Math.min(...values)) * settings.weights[key];
       weight += settings.weights[key];
     }
     return weight >= enabledWeight * 0.75 ? sum / weight : null;
   };
-  const teacherMotion = excursion('reference'), learnerMotion = excursion('camera');
+  const teacherMotion = selfPaced ? null : excursion('reference');
+  const learnerMotion = excursion('camera');
   const referenceMoving = teacherMotion !== null && teacherMotion >= TRAINING_GUARD.referenceExcursionDeg;
-  if (!referenceMoving || learnerMotion === null || learnerMotion > TRAINING_GUARD.cameraExcursionDeg) {
+  if ((!referenceMoving && !selfPaced) || learnerMotion === null || learnerMotion > TRAINING_GUARD.cameraExcursionDeg) {
     state.stationarySinceMs = null;
     return { ...noPause(), referenceMoving };
   }
