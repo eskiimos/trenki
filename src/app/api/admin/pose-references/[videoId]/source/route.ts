@@ -3,6 +3,7 @@ import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
 import { openObjectStream } from '@/lib/s3';
 import { logger } from '@/lib/logger';
+import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { referenceSource } from '@/lib/pose/reference-source';
 
 export const dynamic = 'force-dynamic';
@@ -18,7 +19,11 @@ export async function GET(request: NextRequest, ctx: { params: Promise<{ videoId
   const { videoId } = await ctx.params;
   const video = await prisma.video.findUnique({ where: { id: videoId }, select: { videoUrl: true } });
   const source = referenceSource(video?.videoUrl);
-  if (!source) return NextResponse.json({ error: 'Видео не найдено' }, { status: 404 });
+  if (!video || !source) return NextResponse.json({ error: 'Видео не найдено' }, { status: 404 });
+  const expected = request.headers.get('x-pose-source-fingerprint');
+  if (expected !== null && expected !== repetitionSourceFingerprint(video.videoUrl)) {
+    return NextResponse.json({ error: 'Исходное видео изменилось. Откройте эталон заново.' }, { status: 409 });
+  }
   if (source.kind === 'local') return NextResponse.redirect(new URL(source.path, request.url));
   try {
     const obj = await openObjectStream(source.key, request.signal);

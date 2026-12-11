@@ -4,15 +4,17 @@ import { parseSegmentRepeat } from './coaching-settings';
 /** A structural contract keeps historical segments without repeat settings compatible. */
 export type RepeatableSegment = Segment;
 
-export interface RepeatOffer {
-  segmentIndex: number;
+export interface RepeatDestination {
   seekToMs: number;
+  segmentStartMs: number;
+}
+export interface RepeatOffer extends RepeatDestination {
+  segmentIndex: number;
   shownAtMs: number;
   expiresAtMs: number;
 }
-interface PendingOffer {
+interface PendingOffer extends RepeatDestination {
   segmentIndex: number;
-  seekToMs: number;
   dueAtMs: number;
   durationMs: number;
   signature: string;
@@ -38,6 +40,8 @@ export interface RepeatOfferInput {
   playbackRate?: number;
   /** True only for a natural video end, not manual finish. Keeps a last-set offer alive. */
   ended?: boolean;
+  /** A repetition set released at its video boundary. */
+  completedSetStartMs?: number;
 }
 
 const tracked = (segment: RepeatableSegment) => segment.assessment?.enabled !== false;
@@ -65,17 +69,21 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
       && (input.ended && videoElapsed === 0 || Math.abs(videoElapsed - elapsed * rate) <= 350);
     if (!continuous) resetRepeatOffers(state);
   }
-  // A direct seek into an already completed interval cannot create a candidate.
-  if (state.previous && state.activeIndex !== null) {
-    const segment = segments[state.activeIndex];
-    if (segment && tracked(segment) && repeatIsValid(segment)
-      && state.previous.mediaMs < segment.endMs && mediaMs >= segment.endMs) {
-      state.pending = {
-        segmentIndex: state.activeIndex, seekToMs: segment.repeat!.seekToMs,
-        dueAtMs: nowMs + segment.repeat!.promptDelayMs, durationMs: segment.repeat!.promptDurationMs,
-        signature: signature(segment), shownAtMs: null,
-      };
-    }
+  // Ordinary offers require a continuous crossing. A released repetition set already reached its boundary.
+  const completedIndex = input.completedSetStartMs === undefined
+    ? state.activeIndex
+    : segments.findIndex(segment => segment.startMs === input.completedSetStartMs);
+  const completed = completedIndex === null ? undefined : segments[completedIndex];
+  const crossed = input.completedSetStartMs !== undefined
+    || (completed && state.previous && state.previous.mediaMs < completed.endMs && mediaMs >= completed.endMs);
+  if (completedIndex !== null && completed && crossed && tracked(completed) && repeatIsValid(completed)
+    && (state.pending?.segmentIndex !== completedIndex || state.pending.signature !== signature(completed))) {
+    const rules = completed.repeat!;
+    state.pending = {
+      segmentIndex: completedIndex, segmentStartMs: completed.startMs, seekToMs: rules.seekToMs,
+      dueAtMs: nowMs + rules.promptDelayMs, durationMs: rules.promptDurationMs,
+      signature: signature(completed), shownAtMs: null,
+    };
   }
   state.previous = { mediaMs, nowMs };
   state.activeIndex = currentIndex < 0 ? null : currentIndex;
@@ -91,5 +99,8 @@ export function advanceRepeatOffer(state: RepeatOfferState, input: RepeatOfferIn
   pending.shownAtMs ??= nowMs;
   const expiresAtMs = pending.shownAtMs + pending.durationMs;
   if (nowMs >= expiresAtMs) { state.pending = null; return null; }
-  return { segmentIndex: pending.segmentIndex, seekToMs: pending.seekToMs, shownAtMs: pending.shownAtMs, expiresAtMs };
+  return {
+    segmentIndex: pending.segmentIndex, segmentStartMs: pending.segmentStartMs, seekToMs: pending.seekToMs,
+    shownAtMs: pending.shownAtMs, expiresAtMs,
+  };
 }

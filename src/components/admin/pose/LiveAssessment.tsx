@@ -10,7 +10,7 @@ import { clampReferenceSeek, MUTED_RESUME_MESSAGE, playRecoveredVideo } from '@/
 import { createTrainingGuardState, evaluateTrainingGuard } from '@/lib/pose/training-guard';
 import { createRepeatOfferState, advanceRepeatOffer, resetRepeatOffers, type RepeatOffer } from '@/lib/pose/repeat-offer';
 import {
-  accumulateAssessmentSample, assessmentSampleDuration, createAssessmentAccumulator,
+  accumulateAssessmentSample, assessmentAngles, assessmentSampleDuration, createAssessmentAccumulator,
   prepareAssessmentReference, summarizeAssessment, assessmentSettingsAt, assessmentSummaryReliability,
 } from '@/lib/pose/assessment';
 import { createTemporalState, evaluateTemporalAssessment, createTempoAccumulator, accumulateTempo, summarizeTempo } from '@/lib/pose/temporal-assessment';
@@ -23,6 +23,8 @@ import { loadAssessmentReference } from './reference-client';
 import { usePoseCamera } from './usePoseCamera';
 import { useTrainingRecovery } from './useTrainingRecovery';
 import { useAssessmentAudio } from './useAssessmentAudio';
+import { useRepetitionWorkout } from './useRepetitionWorkout';
+import RepetitionProgress from './RepetitionProgress';
 
 type LoadedReference = Awaited<ReturnType<typeof loadAssessmentReference>>;
 type Assessment = ReturnType<typeof evaluateTemporalAssessment>['result'];
@@ -78,6 +80,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const [readiness, setReadiness] = useState(initialReadiness);
   const [repeatOffer, setRepeatOffer] = useState<RepeatOffer | null>(null);
   const repeatStateRef = useRef(createRepeatOfferState());
+  const completedRepetitionSet = useRef<number | null>(null);
   const guardRef = useRef(createTrainingGuardState());
   const naturalEndRef = useRef(false);
   const trackedBeforeRef = useRef(false);
@@ -101,12 +104,25 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const introEndMs = hasTrackedSegments ? (segments[0]?.startMs ?? 0) : 0;
   const playingIntro = phase === 'running' && positionMs < introEndMs;
   const currentSegment = trackedSegmentAt(positionMs);
+  const {
+    view: repetitionView, planAt, sample: sampleRepetitions, isWaiting: waitingForRepetitions, continueEarly,
+    prepareRepeat, isRepeatPreroll, interrupt: interruptRepetitions, seek: seekRepetitions, reset: resetRepetitions, finish: finishRepetitions,
+  } = useRepetitionWorkout({
+    reference: prepared, enabled: hasTrackedSegments, side: sideMode, videoRef: trainerRef,
+    onRepetitionSetFinished: startMs => { completedRepetitionSet.current = startMs; setMessage(null); changePhase('running'); },
+    onDeferredEnd: () => finish(true),
+    onResumeMuted: () => setAutoResumeMuted(true),
+    onResumeBlocked: () => { changePhase('paused'); setMessage('Нажмите «Продолжить», чтобы запустить видео.'); },
+  });
   const readinessSettings = (ms: number) => {
-    const segment = segments.find((segment) => segment.endMs > ms && segment.assessment?.enabled !== false)
+    const preparationMs = Math.max(ms, repetitionView.repeatStartMs ?? 0);
+    const segment = segments.find((segment) => segment.endMs > preparationMs && segment.assessment?.enabled !== false)
       ?? segments.find((segment) => segment.assessment?.enabled !== false);
     return segment?.assessment ?? assessmentPreset();
   };
-  const trackingActive = hasTrackedSegments && (phase === 'preparing' || playingIntro || (phase !== 'finished' && !!currentSegment));
+  const repetitionPlan = planAt(currentSegment?.startMs);
+  const preparingRepeat = phase !== 'finished' && repetitionView.repeatStartMs !== null && positionMs < repetitionView.repeatStartMs;
+  const trackingActive = hasTrackedSegments && (phase === 'preparing' || playingIntro || repetitionView.waiting || (phase !== 'finished' && !!currentSegment));
   const clearReadiness = useCallback(() => { const next = initialReadiness(); readinessRef.current = next; setReadiness(next); }, []);
 
   const changePhase = useCallback((next: Phase) => { phaseRef.current = next; setPhase(next); }, []);
@@ -118,6 +134,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   }, []);
   const pause = useCallback((preserveRepeat = false) => {
     cancelRecovery();
+    if (!waitingForRepetitions()) interruptRepetitions();
     if (!preserveRepeat) { resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); naturalEndRef.current = false; }
     playbackIdRef.current++; captureRevisionRef.current++;
     const preparation = preparationRef.current;
@@ -131,8 +148,9 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     clearTracking();
     if (phaseRef.current === 'running') changePhase('paused');
     else if (phaseRef.current === 'preparing') changePhase(preparation?.returnPhase ?? 'ready');
-  }, [cancelRecovery, changePhase, clearTracking]);
+  }, [cancelRecovery, changePhase, clearTracking, interruptRepetitions, waitingForRepetitions]);
   const resetScore = useCallback(() => {
+    completedRepetitionSet.current = null;
     resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); naturalEndRef.current = false;
     accumulatorRef.current = createAssessmentAccumulator();
     tempoAccumulatorRef.current = createTempoAccumulator(); setTempoSummary(null); clearTracking();
@@ -167,10 +185,16 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         if (next.ready && !preparation.manualOnly) void playPrepared(video, preparation);
         return;
       }
-      if (!prepared || !video || video.seeking || video.ended) return;
+      if (!prepared || !video || video.seeking) return;
+      if (waitingForRepetitions()) {
+        sampleRepetitions(undefined, assessmentAngles(frame), capturedAtMs);
+        return;
+      }
+      if (video.ended) return;
       // The playback clock is sampled when the camera image is captured,
       // before asynchronous Worker processing or a seek/pause can change it.
       const mediaMs = capture.mediaMs;
+      if (isRepeatPreroll(mediaMs)) return;
       const segment = trackedSegmentAt(mediaMs);
       if (!segment) return;
       const settings = segment.assessment ?? assessmentPreset();
@@ -192,17 +216,24 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         return;
       }
       if (phaseRef.current !== 'running' || !capture.running || bufferingRef.current || video.paused || video.readyState < 3) return;
-      const frameIndex = frameIndexAt(loaded!.doc!.frames, mediaMs);
-      const referenceFrame = loaded!.doc!.frames[frameIndex];
+      const plan = planAt(segment.startMs);
+      const angles = plan ? assessmentAngles(frame) : undefined;
+      const referenceFrame = plan ? undefined : loaded!.doc!.frames[frameIndexAt(loaded!.doc!.frames, mediaMs)];
       const guard = evaluateTrainingGuard(guardRef.current, {
-        cameraFrame: frame, referenceFrame, settings, timestampMs: capturedAtMs,
-        mediaMs, playbackRate: capture.rate, sideMode, enabled: true, signature: JSON.stringify(segment),
+        cameraFrame: frame, cameraAngles: angles, referenceFrame, settings, timestampMs: capturedAtMs,
+        mediaMs, playbackRate: capture.rate, sideMode, enabled: true, signature: String(segment.startMs),
+        stationaryPolicy: plan ? (repetitionView.active?.startMs === segment.startMs && repetitionView.active.count >= plan.target ? 'off' : 'athlete') : undefined,
       });
       if (guard.reason) {
         pause(); clearReadiness();
         waitForRecovery(guard.reason, frame);
         setMessage(guard.reason === 'missing' ? 'Вернитесь в кадр. Видео продолжится само.'
           : 'Пауза на передышку. Видео продолжится, когда вы снова начнёте двигаться.');
+        return;
+      }
+      if (angles) {
+        feedbackRef.current = null;
+        sampleRepetitions(segment.startMs, angles, capturedAtMs);
         return;
       }
       const previousProfile = temporalRef.current.signature;
@@ -224,6 +255,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       setSummary(summarizeAssessment(accumulatorRef.current));
     },
     onUnavailable: (reason) => {
+      interruptRepetitions(true);
       if (reason === 'stale' || reason === 'restarting') {
         if (recovering && phaseRef.current === 'paused') { resetRecoveryCountdown(); return; }
         if (phaseRef.current === 'preparing') {
@@ -329,8 +361,8 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       preparingFullBody: preparation?.fullBody,
       readinessMessage: canCount ? (needsPlayTap && readiness.ready ? START_VIDEO_PROMPT : readiness.message) : null, buffering,
       interrupted: !!cameraError || !!message?.startsWith('Запуск прерван.'),
-      status: live?.status, guidance: feedback?.cameraJoints.length ? feedback.message : null });
-  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message, recoveryReason, recoveryCountdown]);
+      status: repetitionPlan ? undefined : live?.status, guidance: !repetitionPlan && feedback?.cameraJoints.length ? feedback.message : null });
+  }, [observeAudio, hasTrackedSegments, phase, playing, playingIntro, videoStart, needsPlayTap, cameraStatus, readiness, buffering, live?.status, feedback, cameraError, message, recoveryReason, recoveryCountdown, repetitionPlan]);
 
   useEffect(() => {
     const hide = () => {
@@ -411,11 +443,16 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         }
       }
       trackedBeforeRef.current = tracked;
-      const offer = advanceRepeatOffer(repeatStateRef.current, {
-        segments, mediaMs: ms, nowMs: performance.now(), playing: phaseRef.current === 'running' && !video.paused && !video.seeking && !bufferingRef.current,
-        enabled: videoTrackingEnabled && !document.hidden, playbackRate: video.playbackRate, ended: naturalEndRef.current,
-      });
-      setRepeatOffer((previous) => previous?.segmentIndex === offer?.segmentIndex && previous?.shownAtMs === offer?.shownAtMs ? previous : offer);
+      if (!waitingForRepetitions() && !isRepeatPreroll(ms)) {
+        const playing = phaseRef.current === 'running' && !video.paused && !video.seeking && !bufferingRef.current;
+        const completedSetStartMs = playing ? completedRepetitionSet.current ?? undefined : undefined;
+        if (completedSetStartMs !== undefined) completedRepetitionSet.current = null;
+        const offer = advanceRepeatOffer(repeatStateRef.current, {
+          segments, mediaMs: ms, nowMs: performance.now(), playing, completedSetStartMs,
+          enabled: videoTrackingEnabled && !document.hidden, playbackRate: video.playbackRate, ended: naturalEndRef.current,
+        });
+        setRepeatOffer((previous) => previous?.segmentIndex === offer?.segmentIndex && previous?.shownAtMs === offer?.shownAtMs ? previous : offer);
+      }
       if (naturalEndRef.current && phaseRef.current === 'finished' && !repeatStateRef.current.pending && cameraStatus !== 'off') stopCamera();
       const doc = loaded.doc;
       const index = doc ? frameIndexAt(doc.frames, ms) : -1;
@@ -440,8 +477,16 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loaded, cameraStatus]);
 
-  const finish = (natural = false) => {
-    if (natural && trainerRef.current) advanceRepeatOffer(repeatStateRef.current, { segments, mediaMs: trainerRef.current.currentTime * 1000, nowMs: performance.now(), playing: false, enabled: videoTrackingEnabled, ended: true });
+  function finish(natural = false): void {
+    if (natural && (waitingForRepetitions() || phaseRef.current === 'finished')) return;
+    finishRepetitions();
+    if (natural && trainerRef.current) {
+      advanceRepeatOffer(repeatStateRef.current, {
+        segments, mediaMs: trainerRef.current.currentTime * 1000, nowMs: performance.now(), playing: false,
+        enabled: videoTrackingEnabled, ended: true, completedSetStartMs: completedRepetitionSet.current ?? undefined,
+      });
+    }
+    completedRepetitionSet.current = null;
     pause(natural);
     naturalEndRef.current = natural;
     clockRef.current = null;
@@ -451,9 +496,10 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     markBuffering(false);
     if (!natural || !repeatStateRef.current.pending) stopCamera();
     clearReadiness();
-  };
+  }
 
   const start = async () => {
+    if (continueEarly()) return;
     const video = trainerRef.current;
     if (!video || !loaded || document.hidden || phaseRef.current === 'running') return;
     if (phaseRef.current === 'preparing') {
@@ -468,6 +514,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     const returnPhase = phaseRef.current === 'paused' ? 'paused' : 'ready';
     setMessage(null);
     if (phaseRef.current === 'finished' || video.ended) {
+      resetRepetitions();
       resetScore();
       setAutoResumeMuted(false);
       video.currentTime = 0;
@@ -512,15 +559,17 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     if (preparation.openedCamera) void startCamera();
   };
 
-  const seekTraining = (targetMs: number, repeating = false) => {
+  const seekTraining = (targetMs: number, repeatStartMs?: number) => {
     const video = trainerRef.current;
     if (!video || !loaded || video.readyState < 1) return;
+    const destination = clampReferenceSeek(targetMs, loaded.doc?.durationMs ?? loaded.detail.video.duration * 1000, video.duration);
+    if (repeatStartMs === undefined) seekRepetitions();
+    else prepareRepeat({ seekToMs: destination, segmentStartMs: repeatStartMs });
     pause(); resetScore(); clearReadiness();
     changePhase('paused');
-    const destination = clampReferenceSeek(targetMs, loaded.doc?.durationMs ?? loaded.detail.video.duration * 1000, video.duration);
     video.currentTime = destination / 1000;
     setPositionMs(destination);
-    setMessage(repeating ? 'Повтор подхода: возвращаемся к подготовке. Оценка считается заново.' : 'Перемотка назад: оценка считается заново.');
+    setMessage(repeatStartMs !== undefined ? 'Повтор подхода: возвращаемся к подготовке. Оценка считается заново.' : 'Перемотка назад: оценка считается заново.');
     void start();
   };
 
@@ -540,8 +589,10 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const statusText = phase === 'finished' ? 'Тест завершён'
     : phase === 'paused' ? 'Пауза'
     : buffering && phase === 'running' ? 'Видео загружается — оценка на паузе'
+    : phase === 'running' && preparingRepeat ? 'Подготовьтесь к повтору подхода.'
     : playingIntro ? 'Вступление. Оценка начнётся на первом рабочем отрезке.'
     : phase === 'running' && !currentSegment ? 'Теория или отдых — биомеханика и оценка отключены'
+    : phase === 'running' && repetitionPlan ? 'Выполняйте повторения в своём темпе.'
     : phase === 'running' ? feedback?.message || live?.message || 'Определяю положение тела…'
     : !hasTrackedSegments ? 'Просмотр без биомеханики: камера и оценка отключены'
     : cameraStatus === 'loading' ? 'Включаю камеру и загружаю распознавание…'
@@ -588,18 +639,29 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
           onError={handleVideoError}
           onVolumeChange={(event) => { if (!event.currentTarget.muted) setAutoResumeMuted(false); }}
           onPlay={() => {
-            // Native controls cannot skip the explicitly armed preparation.
+            // Native controls cannot skip the explicitly armed preparation or a held set.
+            if (waitingForRepetitions()) { trainerRef.current?.pause(); return; }
             if (phaseRef.current !== 'running' && preparationRef.current?.playTimeout == null) trainerRef.current?.pause();
           }}
           onPause={(event) => {
             if (!event.currentTarget.paused) return;
             setPlaying(false);
-            if (phaseRef.current === 'running' && !event.currentTarget.ended) pause();
+            if (waitingForRepetitions()) {
+              captureRevisionRef.current++;
+              clearTracking(); setLive(null); changePhase('paused');
+            } else if (phaseRef.current === 'running' && !event.currentTarget.ended) pause();
           }}
-          onWaiting={() => { captureRevisionRef.current++; setPlaying(false); markBuffering(true); clearTracking(); setLive(null); }}
+          onWaiting={() => {
+            if (!waitingForRepetitions()) interruptRepetitions();
+            captureRevisionRef.current++; setPlaying(false); markBuffering(true); clearTracking(); setLive(null);
+          }}
           onPlaying={() => { markBuffering(false); if (phaseRef.current === 'running') setPlaying(true); }}
           onRateChange={() => { captureRevisionRef.current++; clearTracking(); }}
-          onSeeking={() => { cancelRecovery(); captureRevisionRef.current++; clearReadiness(); resetScore(); setMessage('После перемотки оценка считается заново'); }}
+          onSeeking={event => {
+            seekRepetitions(event.currentTarget.currentTime * 1000);
+            cancelRecovery(); captureRevisionRef.current++; clearReadiness(); resetScore();
+            setMessage('После перемотки оценка считается заново');
+          }}
           onEnded={() => finish(true)}
         />
         <canvas ref={trainerCanvasRef} style={overlayStyle} />
@@ -618,9 +680,12 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       </VideoPanel>}
     </div>
 
+    {!preparingRepeat && (repetitionPlan || repetitionView.waiting || !currentSegment || phase === 'finished') && (repetitionView.active || repetitionView.previous) && (
+      <AdminCard><RepetitionProgress view={repetitionView} finished={phase === 'finished'} onContinue={continueEarly} /></AdminCard>
+    )}
     <div className={styles.focusScore}>
-      {hasTrackedSegments && <div className="flex gap-6 items-center"><Metric label={phase === 'finished' ? 'Итог' : 'Сходство'} value={percent(displayedScore)} /><Metric label="Попадание в темп" value={percent(displayedTempo)} /></div>}
-      {phase !== 'preparing' && <p role="status" style={{ fontSize: 13, margin: '8px 0 0' }}>{statusText}</p>}
+      {hasTrackedSegments && !repetitionPlan && !repetitionView.waiting && (phase !== 'finished' || summary.activeMs > 0) && <div className="flex gap-6 items-center"><Metric label={phase === 'finished' ? 'Итог' : 'Сходство'} value={percent(displayedScore)} /><Metric label="Попадание в темп" value={percent(displayedTempo)} /></div>}
+      {phase !== 'preparing' && !repetitionView.waiting && <p role="status" style={{ fontSize: 13, margin: '8px 0 0' }}>{statusText}</p>}
     </div>
     {audio.enabled && audio.notice && <p role="status" style={{ color: 'var(--color-muted)', fontSize: 12, margin: 0 }}>{audio.notice}</p>}
     {(cameraError || message || recoveryCountdown !== null) && <AdminCard tone={cameraError ? 'danger' : 'default'} role={cameraError ? 'alert' : 'status'}>
@@ -628,7 +693,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
     </AdminCard>}
     {autoResumeMuted && phase === 'running' && <p role="status">{MUTED_RESUME_MESSAGE}</p>}
     <div className={`flex flex-wrap gap-3 ${styles.controls}`}>
-      <AdminButton icon={phase === 'ready' && hasTrackedSegments ? Camera : Play} disabled={!canStart} onClick={() => void start()}>
+      <AdminButton icon={phase === 'ready' && hasTrackedSegments ? Camera : Play} disabled={!canStart || repetitionView.waiting} onClick={() => void start()}>
         {phase === 'running' ? 'Тренировка идёт' : phase === 'preparing' ? needsPlayTap ? 'Начать видео' : 'Подготовка…' : phase === 'paused' ? 'Продолжить' : phase === 'finished' ? 'Новая тренировка' : !hasTrackedSegments ? 'Смотреть видео' : 'Подготовиться и начать'}
       </AdminButton>
       {phase === 'preparing' && <AdminButton tone="secondary" onClick={cancelPreparation}>Отменить подготовку</AdminButton>}
@@ -638,15 +703,15 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
       <AdminButton tone="secondary" icon={RotateCcw} disabled={phase === 'preparing' || positionMs <= 0} onClick={() => seekTraining((trainerRef.current?.currentTime ?? 0) * 1000 - 10000)}>Назад на 10 секунд</AdminButton>
       {repeatOffer && <div className={styles.repeatOffer} role="status" data-testid="repeat-offer">
         <span>Повторить подход?</span>
-        <AdminButton onClick={() => seekTraining(repeatOffer.seekToMs, true)}>Повторить подход</AdminButton>
+        <AdminButton onClick={() => seekTraining(repeatOffer.seekToMs, repeatOffer.segmentStartMs)}>Повторить подход</AdminButton>
         <AdminButton tone="secondary" onClick={() => { resetRepeatOffers(repeatStateRef.current); setRepeatOffer(null); }}>Не сейчас</AdminButton>
       </div>}
-      {!focusMode && cameraStatus !== 'off' && <AdminButton tone="secondary" icon={CameraOff} onClick={() => { pause(); stopCamera(); clearReadiness(); }}>Выключить камеру</AdminButton>}
+      {!focusMode && cameraStatus !== 'off' && <AdminButton tone="secondary" icon={CameraOff} onClick={() => { seekRepetitions(); pause(); stopCamera(); clearReadiness(); }}>Выключить камеру</AdminButton>}
       {!focusMode && phase !== 'running' && <AdminButton tone="secondary" icon={RotateCcw} onClick={() => {
-        cancelPreparation(); resetScore(); changePhase('ready'); setMessage(null); const v = trainerRef.current; if (v) v.currentTime = 0;
+        cancelPreparation(); resetRepetitions(); resetScore(); changePhase('ready'); setMessage(null); const v = trainerRef.current; if (v) v.currentTime = 0;
       }}>Сбросить тест</AdminButton>}
     </div>
-    <div className={styles.normalOnly}>
+    {!repetitionPlan && !repetitionView.waiting && (phase !== 'finished' || !repetitionView.summary.sets || summary.activeMs > 0) && <div className={styles.normalOnly}>
     <AdminCard tone={phase === 'running'  && live?.score !== null && live?.score !== undefined ? 'accent' : 'default'}>
       <div className="flex flex-wrap items-center gap-4 justify-between">
         <div>
@@ -685,7 +750,7 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         Ракурс и освещение влияют на точность; это тест алгоритма, а не оценка тренера.
       </p>
     </AdminCard>
-    </div>
+    </div>}
 
     {hasTrackedSegments && <div className={styles.normalOnly}><AdminCard>
       <SectionTitle>Как повторять движения</SectionTitle>

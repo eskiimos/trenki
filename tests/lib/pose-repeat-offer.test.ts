@@ -11,7 +11,7 @@ describe('repeat approach offer scheduler', () => {
     const tick = (mediaMs: number) => advanceRepeatOffer(state, { segments, mediaMs, nowMs: mediaMs, playing: true, enabled: true });
     expect(tick(19500)).toBeNull(); expect(tick(20000)).toBeNull();
     for (let t = 20500; t < 27000; t += 500) expect(tick(t)).toBeNull();
-    expect(tick(27000)).toEqual({ segmentIndex: 0, seekToMs: 0, shownAtMs: 27000, expiresAtMs: 32000 });
+    expect(tick(27000)).toEqual({ segmentIndex: 0, segmentStartMs: 10000, seekToMs: 0, shownAtMs: 27000, expiresAtMs: 32000 });
     expect(tick(28000)?.segmentIndex).toBe(0);
     for (let t = 28500; t < 32000; t += 500) expect(tick(t)).not.toBeNull();
     expect(tick(32000)).toBeNull(); expect(tick(32500)).toBeNull();
