@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
+import { equipmentNames, isEquipmentList } from '@/lib/video-equipment';
 import { gateVideoContent } from '@/lib/video-content-access';
 import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { assessmentReferenceSelect, videoAssessment, videoAssessmentSelect } from '@/lib/pose/video-assessment';
@@ -96,6 +97,7 @@ export async function GET(
     // GET (6 ч) только здесь, ПОСЛЕ paywall-гейта выше. Kinescope-URL — как есть.
     return NextResponse.json({
       ...publicVideo,
+      equipment: equipmentNames(publicVideo.equipment ?? []),
       coauthors,
       videoUrl: await resolveVideoUrl(video.videoUrl),
       repeatSegments: playbackRepeatSegments(poseReference),
@@ -144,6 +146,10 @@ export async function PUT(
       isSfp,
       sports,
     } = body;
+
+    if (equipment !== undefined && !isEquipmentList(equipment)) {
+      return NextResponse.json({ error: 'Неверный список инвентаря' }, { status: 400 });
+    }
 
     // Список авторов: непустой trainerIds имеет приоритет (первый — ведущий).
     // Дедуп с сохранением порядка.
@@ -266,7 +272,7 @@ export async function PUT(
         difficulty,
         trainerId: primaryTrainerId, // ведущий автор
         tags: tags || [],
-        equipment: equipment || [],
+        equipment: equipment === undefined ? undefined : equipmentNames(equipment),
         level: level || '',
         isPublished: urlPlan.isPublished ?? requestedPublish,
         rpeMin: rpeMinNum,

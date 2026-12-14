@@ -22,10 +22,13 @@ describe('delegated administration', () => {
     user.mockResolvedValue(editor);
     const check = (path: string) => requireAdminAsync(new NextRequest(`https://trenki.test${path}`));
     expect(await check('/api/admin/shorts')).toBeNull();
+    expect(await check('/api/admin/equipment')).toBeNull();
     expect(await check('/api/videos/video/tags')).toBeNull();
     expect((await check('/api/videos/video/notify'))?.status).toBe(403);
     expect((await check('/api/admin/admins'))?.status).toBe(403);
     expect((await check('/api/admin/payments/order/refund'))?.status).toBe(403);
+    user.mockResolvedValue({ isAdmin: false, adminPermissions: ['pose'] });
+    expect((await check('/api/admin/equipment'))?.status).toBe(403);
     user.mockResolvedValue({ isAdmin: true, adminPermissions: [] });
     expect(await check('/api/admin/admins')).toBeNull();
   });

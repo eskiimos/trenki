@@ -2,6 +2,8 @@
 
 import { useAdminAccess } from '@/components/admin/access';
 import { canAccessAdmin } from '@/lib/admin-permissions';
+import { EquipmentPicker } from '@/components/admin/EquipmentPicker';
+import { equipmentNames } from '@/lib/video-equipment';
 
 import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
@@ -364,6 +366,7 @@ const AdminVideosPage = () => {
   const [listError, setListError] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingVideoId, setEditingVideoId] = useState<string | null>(null);
+  const [addingEquipment, setAddingEquipment] = useState(false);
   const [selectedTagIds, setSelectedTagIds] = useState<string[]>([]); // ID тегов из базы
   const [activeTab, setActiveTab] = useState<'basic' | 'algorithm'>('basic');
   const [algorithmSubTab, setAlgorithmSubTab] = useState<'classification' | 'targeting'>('classification');
@@ -415,7 +418,7 @@ const AdminVideosPage = () => {
     trainerId: '',
     coauthorIds: [] as string[], // мульти-тренер: доп. соавторы (без ведущего)
     tags: '', // Оставляем для обратной совместимости (старые текстовые теги)
-    equipment: '',
+    equipment: [] as string[],
     duration: 0, // Длительность в секундах (заполняет сервер при обработке файла)
     // Поля для алгоритма тренировок (LoadType-based)
     типМодуля: '',
@@ -518,8 +521,31 @@ const AdminVideosPage = () => {
   };
   useLeaveWarning(s3UploadProgress !== null || (showForm && !!uploadedFileName));
 
+  const addEquipment = async (name: string): Promise<string> => {
+    const seq = editSeqRef.current;
+    setAddingEquipment(true);
+    try {
+      const response = await fetch('/api/admin/equipment', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name }),
+      });
+      if (!response.ok) throw new Error('Не удалось добавить инвентарь');
+      const data = await response.json();
+      if (typeof data.name !== 'string' || !data.name) throw new Error('Нет названия инвентаря');
+      // Добавление общее, а выбор относится только к исходной карточке.
+      if (seq === editSeqRef.current) {
+        setFormData(prev => ({ ...prev, equipment: equipmentNames([...prev.equipment, data.name]) }));
+      }
+      return data.name;
+    } finally {
+      setAddingEquipment(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (addingEquipment) return;
     if (s3UploadProgress !== null) {
       alert('Дождитесь окончания загрузки файла');
       return;
@@ -534,7 +560,6 @@ const AdminVideosPage = () => {
     try {
       // Старые текстовые теги (для обратной совместимости)
       const tagsArray = formData.tags.split(',').map(tag => tag.trim()).filter(tag => tag);
-      const equipmentArray = formData.equipment.split(',').map(eq => eq.trim()).filter(eq => eq);
 
       // Маппинг кириллических полей на латиницу для API
       const payload = {
@@ -553,7 +578,7 @@ const AdminVideosPage = () => {
           new Set([formData.trainerId, ...formData.coauthorIds].filter(Boolean))
         ),
         tags: tagsArray,
-        equipment: equipmentArray,
+        equipment: formData.equipment,
         isPublished: true,
         duration: formData.duration, // Длительность в секундах
         // Маппинг полей для алгоритма (кириллица → латиница)
@@ -916,7 +941,7 @@ const AdminVideosPage = () => {
         .map((c: { id: string }) => c.id)
         .filter((cid: string) => cid !== video.trainer.id),
       tags: video.tags.join(', '), // Старые текстовые теги
-      equipment: video.equipment.join(', '),
+      equipment: equipmentNames(video.equipment ?? []),
       duration: video.duration || 0, // Длительность в секундах
       // Поля для алгоритма - маппинг enum обратно в русские названия для формы
       типМодуля: moduleTypeToRussian[moduleTypeValue] || moduleTypeValue || '',
@@ -1899,18 +1924,14 @@ const AdminVideosPage = () => {
                     </p>
                   </div>
 
-                  {/* Оборудование */}
-                  <div className="md:col-span-2">
-                    <label style={labelStyle}>Оборудование</label>
-                    <input
-                      type="text"
-                      name="equipment"
-                      value={formData.equipment}
-                      onChange={handleChange}
-                      placeholder="Коньки, Шлем, Клюшка, Шайба (через запятую)"
-                      style={inputStyle}
-                    />
-                  </div>
+                  <EquipmentPicker
+                    key={editingVideoId ?? 'new'}
+                    selected={formData.equipment}
+                    onChange={equipment => setFormData(prev => ({ ...prev, equipment }))}
+                    onAdd={addEquipment}
+                    adding={addingEquipment}
+                    disabled={isLoading}
+                  />
 
                   {/* Теги */}
                   <div className="md:col-span-2">
@@ -2550,7 +2571,7 @@ const AdminVideosPage = () => {
                 >
                   Отмена
                 </AdminButton>
-                <AdminButton type="submit" tone="primary" disabled={isLoading || s3UploadProgress !== null}>
+                <AdminButton type="submit" tone="primary" disabled={isLoading || addingEquipment || s3UploadProgress !== null}>
                   {isLoading ? (
                     <Loader2 size={20} className="animate-spin" aria-hidden />
                   ) : (
