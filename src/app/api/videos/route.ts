@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { updateUserActivity } from '@/lib/updateUserActivity';
 import { requireAdminAsync } from '@/lib/admin-session';
+import { equipmentNames, isEquipmentList } from '@/lib/video-equipment';
 import { isRawUploadUrl } from '@/lib/media/url-plan';
 import { hasJobForSource } from '@/lib/media/jobs';
 import { kickMediaWorker } from '@/lib/media/worker';
@@ -68,7 +69,9 @@ export async function GET(request: NextRequest) {
       orderBy: { createdAt: 'desc' }
     });
 
-    // Форматируем данные для фронтенда
+    // Фильтр каталога сравнивает строки точно. Старые варианты одного
+    // названия должны совпадать и между разными видео в этом ответе.
+    const equipmentLabels = new Map<string, string>();
     const formattedVideos = videos.map(video => {
       // Extract load types from video tags
       const loadTypesFromTags = video.videoTags
@@ -94,7 +97,7 @@ export async function GET(request: NextRequest) {
         difficulty: video.difficulty,
         tags: video.tags,
         loadTypes, // Add load types to response
-        equipment: video.equipment,
+        equipment: equipmentNames(video.equipment, equipmentLabels),
         level: video.level,
         viewsCount: video.viewsCount,
         likesCount: video._count.likes, // Реальное количество лайков из VideoLike
@@ -173,6 +176,10 @@ export async function POST(request: NextRequest) {
       isSfp, // СФП: подходит не только хоккею
       sports, // виды спорта (только если isSfp)
     } = body;
+
+    if (equipment !== undefined && !isEquipmentList(equipment)) {
+      return NextResponse.json({ error: 'Неверный список инвентаря' }, { status: 400 });
+    }
 
     // Список авторов: если пришёл непустой trainerIds — берём его, иначе [trainerId].
     // Дедуп с сохранением порядка; первый автор — ведущий (VideoTrainer.order = 0).
@@ -272,7 +279,7 @@ export async function POST(request: NextRequest) {
           difficulty,
           trainerId: primaryTrainerId, // ведущий автор = первый в списке
           tags: tags || [],
-          equipment: equipment || [],
+          equipment: equipmentNames(equipment ?? []),
           level: level || null,
           isPublished: needsProcessing ? false : (isPublished ?? false),
           rpeMin: rpeMinNum,

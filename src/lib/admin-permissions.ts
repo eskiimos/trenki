@@ -29,6 +29,7 @@ const PAGE_PERMISSIONS: Partial<Record<string, AdminPermission>> = {
 };
 
 const API_PERMISSIONS: Partial<Record<string, AdminPermission>> = {
+  equipment: 'content',
   shorts: 'content',
   'content-check': 'content',
   'media-jobs': 'content',
