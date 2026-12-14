@@ -51,11 +51,11 @@ const GROUPS: Record<AssessmentGroup, { label: string; angles: AssessmentAngleKe
   arms: { label: 'Руки и плечи', angles: ['elbowL', 'elbowR', 'shoulderL', 'shoulderR'] },
   trunk: { label: 'Корпус', angles: ['trunk'] },
 };
-type Angles = Record<AssessmentAngleKey, number | null>;
+export type AssessedAngles = Record<AssessmentAngleKey, number | null>;
 interface AssessmentReferenceFrame {
   timeMs: number;
   hasPose: boolean;
-  angles: Angles;
+  angles: AssessedAngles;
 }
 export interface PreparedAssessmentReference {
   durationMs: number;
@@ -101,8 +101,8 @@ export function usableAssessmentPoint(frame: number[], id: number): boolean {
     && x >= 0 && x <= 1 && y >= 0 && y <= 1 && v >= ASSESSMENT_MIN_VISIBILITY;
 }
 
-export function assessmentAngles(frame: number[]): Angles {
-  const angles: Angles = { ...frameAngles(frame), shoulderL: null, shoulderR: null };
+export function assessmentAngles(frame: number[]): AssessedAngles {
+  const angles: AssessedAngles = { ...frameAngles(frame), shoulderL: null, shoulderR: null };
   if (!hasPose(frame)) return angles;
   for (const key of ['shoulderL', 'shoulderR'] as const) {
     const [a, b, c] = REQUIRED_POINTS[key]!;
@@ -119,7 +119,7 @@ export function assessmentAngles(frame: number[]): Angles {
 export function prepareAssessmentReference(doc: PoseReferenceDoc, segments: Segment[]): PreparedAssessmentReference {
   const error = validateReferenceDoc(doc);
   if (error) throw new Error(`Неверный эталон: ${error}`);
-  const normalized = parseSegments(segments, doc.durationMs);
+  const normalized = parseSegments(segments, doc.durationMs, { discardOutOfBoundsSamples: true });
   if (!normalized) throw new Error('Неверная разметка рабочих отрезков');
   return {
     durationMs: doc.durationMs,
@@ -130,7 +130,7 @@ export function prepareAssessmentReference(doc: PoseReferenceDoc, segments: Segm
 }
 
 /** Configured tolerance is the noise floor; the next 60° reduce similarity to zero. */
-function angleScore(errorDeg: number, toleranceDeg: number): number {
+export function angleScore(errorDeg: number, toleranceDeg: number): number {
   return Math.max(0, Math.min(100, 100 * (1 - Math.max(0, errorDeg - toleranceDeg) / 60)));
 }
 

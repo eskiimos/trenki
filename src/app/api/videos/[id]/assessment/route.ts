@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { logger } from '@/lib/logger';
+import { repetitionSourceFingerprint } from '@/lib/pose/reference-repetitions';
 import { loadReferenceFrames } from '@/lib/pose/reference-storage';
 import { MAX_REFERENCE_GZIP_BYTES } from '@/lib/pose/reference';
 import {
@@ -31,7 +32,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         poseReference: { select: { ...assessmentReferenceSelect, framesUrl: true } },
       },
     });
-    const assessment = video && videoAssessment(video);
+    const assessment = video && videoAssessment(video, repetitionSourceFingerprint(video.videoUrl));
     if (assessment?.kind !== 'reference' || !video?.poseReference) {
       return NextResponse.json({ error: 'Эталон для этого видео недоступен.' }, { status: 404, headers });
     }
@@ -47,7 +48,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         },
         select: videoAssessmentSelect,
       });
-      if (current && videoAssessment({ ...current, poseReference: video.poseReference })?.kind === 'reference') {
+      if (current && videoAssessment({ ...current, poseReference: video.poseReference }, repetitionSourceFingerprint(video.videoUrl))?.kind === 'reference') {
         return new Response(new Uint8Array(bytes), {
           headers: { ...headers, 'Content-Type': 'application/gzip' },
         });

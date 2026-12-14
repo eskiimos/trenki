@@ -11,6 +11,7 @@ import { activeMs, MAX_SEGMENTS, parseSegments, type Segment } from '@/lib/pose/
 import { assessmentPreset, ASSESSMENT_PROFILES } from '@/lib/pose/assessment-settings';
 import { editSegmentRange, formatSegmentTime, MIN_SEGMENT_MS, moveSegmentBoundary, parseSegmentTime } from '@/lib/pose/segment-editor';
 import AssessmentSettingsEditor from './AssessmentSettingsEditor';
+import RepetitionSettingsEditor from './RepetitionSettingsEditor';
 
 const BAR_H = 44;
 /** Default length for the manual input form only. Playback markers capture both clicks. */
@@ -33,6 +34,7 @@ export default function SegmentTimeline({
   onSave,
   onAuto,
   onChange,
+  checkRepetitionSample,
 }: {
   durationMs: number;
   initial: Segment[];
@@ -43,9 +45,10 @@ export default function SegmentTimeline({
   onSeek: (ms: number) => void;
   onSave: (segments: Segment[]) => Promise<string | null>;
   /** Пересчитать автоматически по кадрам эталона (null — кадры ещё не загружены). */
-  onAuto: (() => Segment[]) | null;
+  onAuto: ((segments: Segment[]) => Segment[]) | null;
   /** Preview edits without replacing the saved initial value. */
   onChange?: (segments: Segment[]) => void;
+  checkRepetitionSample: ((segment: Segment) => boolean) | null;
 }) {
   const [segments, setSegments] = useState<Segment[]>(initial);
   const [saved, setSaved] = useState<Segment[]>(initial);
@@ -345,7 +348,7 @@ export default function SegmentTimeline({
             onClick={() => {
               resetInput();
               setSelectedIndex(0);
-              setSegments(onAuto());
+              setSegments(onAuto(segments));
               setMsg(null);
             }}
           >
@@ -362,10 +365,22 @@ export default function SegmentTimeline({
         {selectedSegment && <label style={{ fontSize: 13, fontWeight: 700 }}>Выбранный отрезок
           <select aria-label="Настройки оценки отрезка" value={selected} style={{ ...inputStyle, margin: '6px 0 12px' }} onChange={(e) => { resetInput(); setSelectedIndex(Number(e.target.value)); }}>
             {segments.map((segment, index) => <option key={index} value={index}>
-              {index + 1}. {formatSegmentTime(segment.startMs)} — {formatSegmentTime(segment.endMs)} · {segment.assessment?.enabled === false ? 'Без биомеханики' : ASSESSMENT_PROFILES[segment.assessment?.profile ?? 'balanced']}{segment.repeat?.enabled && segment.assessment?.enabled !== false ? ' · Повтор включён' : ''}
+              {index + 1}. {formatSegmentTime(segment.startMs)} — {formatSegmentTime(segment.endMs)} · {segment.assessment?.enabled === false ? 'Без биомеханики' : ASSESSMENT_PROFILES[segment.assessment?.profile ?? 'balanced']}{segment.repeat?.enabled && segment.assessment?.enabled !== false ? ' · Повтор включён' : ''}{segment.repetitions && segment.assessment?.enabled !== false ? ' · Цель ' + segment.repetitions.targetCount : ''}
             </option>)}
           </select>
         </label>}
+        {selectedSegment && !manualNew && <RepetitionSettingsEditor key={`repetitions-${selectedSegment.startMs}`} segment={selectedSegment}
+          playbackReady={playbackReady} getCurrentMs={getCurrentMs} onSeek={onSeek} checkSample={checkRepetitionSample}
+          onChange={repetitions => {
+            setSegments(previous => previous.map((segment, index) => {
+              if (index !== selected) return segment;
+              if (repetitions) return { ...segment, repetitions };
+              const next = { ...segment };
+              delete next.repetitions;
+              return next;
+            }));
+            setMsg(null);
+          }} />}
         {selectedSegment && !manualNew && <section aria-label="Повтор подхода" data-testid="segment-repeat-settings" style={{ marginBottom: 20, padding: 16, borderRadius: 12, border: '1px solid var(--border-lime)', background: 'var(--lime-subtle)' }}>
           <div className="flex items-center justify-between gap-3 flex-wrap" style={{ marginBottom: 8 }}>
             <h3 className="flex items-center gap-2" style={{ margin: 0, fontSize: 16, fontWeight: 800 }}>
@@ -440,7 +455,7 @@ export default function SegmentTimeline({
         {!valid && <p role="alert" style={{ color: 'var(--color-danger)', fontSize: 13 }}>
           Проверьте настройки: важность 0–5, хотя бы один обязательный сустав, время возврата не позже начала подхода, задержка 0–30 с и показ 1–15 с. Отрезки с разными настройками не должны пересекаться.
         </p>}
-        <p style={{ color: 'var(--color-muted)', fontSize: 12 }}>Сохраните разметку, чтобы применить настройки повтора в тренировках и настройки оценки в тесте. Повторная авторазметка заменяет отрезки и возвращает профиль «Всё тело».</p>
+        <p style={{ color: 'var(--color-muted)', fontSize: 12 }}>Сохраните разметку, чтобы применить настройки оценки и повторений. Авторазметка сохраняет отрезки с настроенным подсчётом повторений.</p>
       </div>}
     </fieldset>
   );

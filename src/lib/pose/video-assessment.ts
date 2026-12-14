@@ -37,7 +37,7 @@ export const assessmentReferenceSelect = {
   updatedAt: true,
 } as const;
 
-export function videoAssessment(video: AssessmentVideo): VideoAssessment | null {
+export function videoAssessment(video: AssessmentVideo, sourceFingerprint?: string): VideoAssessment | null {
   const tags = [...video.tags, ...video.videoTags.map(({ tag }) => tag.name)];
   if (!video.isPublished || !effectiveVideoTrackingEnabled(video.poseTrackingEnabled, tags)) return null;
 
@@ -50,7 +50,11 @@ export function videoAssessment(video: AssessmentVideo): VideoAssessment | null 
   return {
     kind: 'reference',
     version: reference.updatedAt.toISOString(),
-    segments,
+    segments: segments.map(({ repetitions, ...segment }) => {
+      if (!repetitions || (repetitions.sourceFingerprint && repetitions.sourceFingerprint !== sourceFingerprint)) return segment;
+      const { targetCount, sampleStartMs, sampleEndMs } = repetitions;
+      return { ...segment, repetitions: { targetCount, sampleStartMs, sampleEndMs } };
+    }),
     frameCount: reference.frameCount,
     durationMs,
   };

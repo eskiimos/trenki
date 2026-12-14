@@ -46,10 +46,12 @@ async function gzipJson(doc: unknown): Promise<ArrayBuffer> {
 export default function ReferenceProcessor({
   videoId,
   sourceUrl,
+  sourceFingerprint,
   onDone,
 }: {
   videoId: string;
   sourceUrl: string;
+  sourceFingerprint: string;
   onDone: () => void;
 }) {
   const [phase, setPhase] = useState<Phase>('idle');
@@ -100,8 +102,12 @@ export default function ReferenceProcessor({
 
       // 1) Скачиваем видео целиком: перемотка по локальному файлу быстрая и точная
       setPhase('download');
-      const res = await fetch(sourceUrl, { cache: 'no-store' });
-      if (!res.ok || !res.body) throw new Error('Не удалось скачать видео');
+      const sourceHeaders = { 'x-pose-source-fingerprint': sourceFingerprint };
+      const res = await fetch(sourceUrl, { cache: 'no-store', headers: sourceHeaders });
+      if (!res.ok || !res.body) {
+        const problem = await res.json().catch(() => null);
+        throw new Error(problem?.error || 'Не удалось скачать видео');
+      }
       const total = Number(res.headers.get('content-length')) || 0;
       const reader = res.body.getReader();
       const chunks: Uint8Array[] = [];
@@ -183,7 +189,7 @@ export default function ReferenceProcessor({
       const body = await gzipJson(doc);
       const up = await fetch(`/api/admin/pose-references/${videoId}`, {
         method: 'PUT',
-        headers: { 'Content-Type': 'application/gzip' },
+        headers: { ...sourceHeaders, 'Content-Type': 'application/gzip' },
         body,
       });
       const d = await up.json().catch(() => ({}));
