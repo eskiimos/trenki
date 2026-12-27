@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { requireAuthUser } from '@/lib/coach/guards';
+import { resumableParentWorkout } from '@/lib/training/parent-workout';
 import { recentParentTasksWhere, withProgress } from '@/lib/parent-tasks-server';
 
 export const dynamic = 'force-dynamic';
@@ -19,6 +20,10 @@ export async function GET(request: NextRequest) {
     where: recentParentTasksWhere(auth.user.id, new Date(Date.now() - 30 * DAY_MS)),
     orderBy: { createdAt: 'desc' },
     take: 50,
+    include: { workouts: resumableParentWorkout(auth.user.id, new Date(), auth.user.timezone) },
   });
-  return NextResponse.json({ tasks: await withProgress(tasks) });
+  const progress = await withProgress(tasks.map(({ workouts, ...task }) => task));
+  return NextResponse.json({ tasks: progress.map((task, index) => ({
+    ...task, resumeId: task.status === 'ACTIVE' ? tasks[index].workouts[0]?.id ?? null : null,
+  })) });
 }

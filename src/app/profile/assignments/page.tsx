@@ -29,6 +29,7 @@ interface ParentTaskItem {
   id: string;
   relation: string;
   goal: string;
+  resumeId?: string | null;
   target: number;
   done: number;
   status: 'ACTIVE' | 'COMPLETED' | 'CANCELED';
@@ -69,11 +70,20 @@ export default function MyAssignmentsPage() {
   );
 
   const handleStart = async (a: Assignment) => {
-    await fetch(`/api/assignments/${a.id}/status`, {
+    const res = await fetch(`/api/assignments/${a.id}/status`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'IN_PROGRESS' }),
     });
+    if (!res.ok) {
+      alert('Не удалось открыть задание. Обнови список и попробуй снова.');
+      return;
+    }
+    const { assignment } = await res.json();
+    if (assignment.status === 'COMPLETED') {
+      setList(prev => prev.map(item => item.id === a.id ? { ...item, ...assignment } : item));
+      return;
+    }
     if (a.workoutSessionId) {
       // Полноценное 4-модульное задание — открываем сессию в стандартном плеере тренировки
       router.push(workoutPath(a.workoutSessionId, 'assignments'));
@@ -177,9 +187,11 @@ export default function MyAssignmentsPage() {
                   </span>
                   <span>Срок: {new Date(t.dueDate).toLocaleDateString('ru-RU')}</span>
                 </div>
-                {t.status === 'ACTIVE' && (
+                {state === 'active' && done < t.target && (
                   <button
-                    onClick={() => router.push(`/training/assessment?goal=${t.goal}`)}
+                    onClick={() => router.push(t.resumeId
+                      ? workoutPath(t.resumeId, 'assignments')
+                      : '/training/assessment?' + new URLSearchParams({ goal: t.goal, parentTaskId: t.id }))}
                     className="w-full mt-3 font-overpass uppercase"
                     style={{
                       background: '#A1FF4A',
@@ -192,7 +204,7 @@ export default function MyAssignmentsPage() {
                       cursor: 'pointer',
                     }}
                   >
-                    Тренироваться
+                    {t.resumeId ? 'Продолжить' : 'Тренироваться'}
                   </button>
                 )}
               </div>
@@ -237,7 +249,7 @@ export default function MyAssignmentsPage() {
                   >
                     {a.status === 'PENDING' ? 'Начать' : 'Продолжить'}
                   </button>
-                  {a.status === 'IN_PROGRESS' && (
+                  {a.status === 'IN_PROGRESS' && !a.workoutSessionId && a.videoId && (
                     <button
                       onClick={() => handleComplete(a.id)}
                       className="font-overpass uppercase"

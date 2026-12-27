@@ -13,21 +13,18 @@ export async function markAssignmentsCompletedForVideos(
 ): Promise<void> {
   if (videoIds.length === 0) return;
 
-  const active = await prisma.trainingAssignment.findMany({
+  const active = await prisma.trainingAssignment.updateManyAndReturn({
     where: {
       athleteId,
+      workoutSessionId: null,
       videoId: { in: videoIds },
       status: { in: ['PENDING', 'IN_PROGRESS'] },
     },
-    select: { id: true, coachId: true, videoId: true },
+    data: { status: 'COMPLETED', completedAt: new Date() },
+    select: { coachId: true },
   });
 
   if (active.length === 0) return;
-
-  await prisma.trainingAssignment.updateMany({
-    where: { id: { in: active.map((a) => a.id) } },
-    data: { status: 'COMPLETED', completedAt: new Date() },
-  });
 
   // Получаем имя атлета один раз
   const athlete = await prisma.user.findUnique({

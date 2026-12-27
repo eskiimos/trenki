@@ -19,6 +19,8 @@ import {
   getComplexityLevel,
   getAllowedComplexityLevels,
 } from '@/lib/training-algorithm-v3';
+import { createParentWorkout } from '@/lib/training/parent-workout';
+import type { Prisma } from '@/generated/prisma';
 import { buildWorkout } from '@/lib/training/build-workout';
 
 /**
@@ -67,8 +69,11 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    const { goal, energyState, replacesCycleSessionId } = await request.json();
+    const { goal, energyState, replacesCycleSessionId, parentTaskId } = await request.json();
 
+    if (parentTaskId != null && (typeof parentTaskId !== 'string' || !parentTaskId || replacesCycleSessionId)) {
+      return NextResponse.json({ error: 'Некорректное задание' }, { status: 400 });
+    }
     if (!goal || !energyState) {
       return NextResponse.json(
         { error: 'goal и energyState обязательны' },
@@ -198,29 +203,38 @@ export async function POST(request: NextRequest) {
     }
 
     // Сохраняем тренировку в БД
-    const workoutSession = await prisma.workoutSession.create({
-      data: {
-        userId: user.id,
-        targetDuration: workout.totalDuration / 60, // в минутах
-        targetRPE: (rpeRange.min + rpeRange.max) / 2,
-        loadDirection: 'MEDIUM', // можно убрать или сделать опциональным
-        status: WorkoutStatus.PENDING,
-        totalVideos: workout.modules.length,
-        currentVideoIndex: 0,
-        // Параметры сборки — для названия в истории и избранном
-        goal: goal as TrainingGoal,
-        energyState: energyState as EnergyState,
-        // Замена циклового дня: закроется при завершении этой быстрой
-        closesCycleSessionId,
-        videos: {
-          create: workout.modules.map((module: any, index: number) => ({
-            videoId: module.id,
-            order: index,
-            completed: false,
-          })),
-        },
+    const sessionData: Prisma.WorkoutSessionUncheckedCreateInput = {
+      userId: user.id,
+      targetDuration: workout.totalDuration / 60, // в минутах
+      targetRPE: (rpeRange.min + rpeRange.max) / 2,
+      loadDirection: 'MEDIUM', // можно убрать или сделать опциональным
+      status: WorkoutStatus.PENDING,
+      totalVideos: workout.modules.length,
+      currentVideoIndex: 0,
+      // Параметры сборки — для названия в истории и избранном
+      goal: goal as TrainingGoal,
+      energyState: energyState as EnergyState,
+      // Замена циклового дня: закроется при завершении этой быстрой
+      closesCycleSessionId,
+      videos: {
+        create: workout.modules.map((module: any, index: number) => ({
+          videoId: module.id,
+          order: index,
+          completed: false,
+        })),
       },
-    });
+    };
+    const workoutSession = parentTaskId
+      ? await prisma.$transaction(tx => createParentWorkout(
+          tx, parentTaskId, user.id, goal, user.timezone, sessionData,
+        ))
+      : await prisma.workoutSession.create({ data: sessionData });
+    if (!workoutSession) {
+      return NextResponse.json({ error: 'Задание недоступно. Обнови список заданий.' }, { status: 409 });
+    }
+    if ('resumed' in workoutSession && workoutSession.resumed) {
+      return NextResponse.json({ success: true, workoutId: workoutSession.id, resumed: true });
+    }
 
     // Обновляем lastGoals в профиле (п.11 - отслеживание разнообразия)
     const previousGoals = profile.lastGoals || [];
