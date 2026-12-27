@@ -36,6 +36,8 @@ interface UserProfile {
 
 interface UserStats {
   favoritesCount: number;
+  countedWorkouts: number;
+  workoutsLast30Days: number;
   completedSessions: number;
   totalSessions: number;
   completionRate: number;
@@ -258,6 +260,7 @@ export default function AdminUsersPage() {
           if (!oldUser || 
               newUser.lastActivity !== oldUser.lastActivity ||
               newUser.stats.totalSessions !== oldUser.stats.totalSessions ||
+              newUser.stats.countedWorkouts !== oldUser.stats.countedWorkouts ||
               newUser.pushNotifications.isSubscribed !== oldUser.pushNotifications.isSubscribed) {
             updated.add(newUser.id);
           }
@@ -274,6 +277,7 @@ export default function AdminUsersPage() {
       }
       
       setUsers(data.users || []);
+      setSelectedUser(current => current && (data.users?.find((u: User) => u.id === current.id) ?? current));
       setTotalStats(data.stats || null);
       setLastUpdate(new Date());
       setLoadError(false);
@@ -449,6 +453,7 @@ export default function AdminUsersPage() {
       if (selectedUser?.id === user.id) {
         setSelectedUser({ ...selectedUser, ...patch });
       }
+      await fetchUsers(true);
     } catch (e) {
       console.error('set tester failed', e);
       alert('Сетевая ошибка');
@@ -550,7 +555,7 @@ export default function AdminUsersPage() {
       } else if (sortBy === 'lastActivity') {
         return new Date(b.lastActivity).getTime() - new Date(a.lastActivity).getTime();
       } else if (sortBy === 'sessions') {
-        return b.stats.totalSessions - a.stats.totalSessions;
+        return b.stats.countedWorkouts - a.stats.countedWorkouts;
       }
       return 0;
     });
@@ -691,7 +696,8 @@ export default function AdminUsersPage() {
           <Kpi icon={Users} label="Всего" value={totalStats.totalUsers} />
           <Kpi
             icon={Activity}
-            label="Активных"
+            label="Тренировались"
+            hint="За 30 дней · МСК"
             value={totalStats.activeUsers}
             accent={totalStats.activeUsers > 0}
           />
@@ -769,7 +775,7 @@ export default function AdminUsersPage() {
           >
             <option value="lastActivity">По активности</option>
             <option value="createdAt">По дате регистрации</option>
-            <option value="sessions">По тренировкам</option>
+            <option value="sessions">По тренировкам за всё время</option>
           </select>
         </div>
 
@@ -1089,13 +1095,11 @@ export default function AdminUsersPage() {
                 <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                   <Kpi
                     icon={Dumbbell}
-                    label="Тренировки"
-                    value={`${selectedUser.stats.completedSessions}/${selectedUser.stats.totalSessions}`}
-                    hint={
-                      selectedUser.stats.totalSessions > 0
-                        ? `${selectedUser.stats.completionRate}% завершено`
-                        : undefined
-                    }
+                    label="Тренировки за всё время"
+                    value={selectedUser.isAdmin || selectedUser.isTester ? '—' : selectedUser.stats.countedWorkouts}
+                    hint={selectedUser.isAdmin || selectedUser.isTester
+                      ? 'Команда исключена из статистики'
+                      : `За 30 дней (МСК) · ${selectedUser.stats.workoutsLast30Days}`}
                   />
                   <Kpi icon={Star} label="Избранное" value={selectedUser.stats.favoritesCount} />
                   <Kpi
@@ -1110,6 +1114,13 @@ export default function AdminUsersPage() {
                     value={selectedUser.stats.shortCommentsCount}
                   />
                 </div>
+                <p className="mt-2 text-sm text-muted">
+                  Учитываем полные и досрочные тренировки хотя бы с одним пройденным модулем.
+                  Тестовые сессии исключены.
+                </p>
+                <p className="mt-1 text-sm text-muted">
+                  Всего сессий · {selectedUser.stats.totalSessions}, из них со статусом COMPLETED · {selectedUser.stats.completedSessions}.
+                </p>
               </div>
 
               {/* ─── Профиль игрока ─── */}

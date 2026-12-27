@@ -4,6 +4,7 @@ import { requireAdminAsync } from '@/lib/admin-session';
 import { logger } from '@/lib/logger';
 import {
   STATS_TZ,
+  CHART_DAYS,
   buildDailySeries,
   dayWindow,
   hourInTz,
@@ -16,9 +17,6 @@ import {
   findCountedWorkoutDates,
   getStaffUserIds,
 } from '@/lib/stats/workout-definition-server';
-
-/** Графики и суммы «за 30 дней» — одно окно: сегодня + 29 дней до него. */
-const CHART_DAYS = 30;
 
 export async function GET(request: NextRequest) {
   const denied = await requireAdminAsync(request);

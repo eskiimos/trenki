@@ -1,4 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { adminWorkoutCountsByUser } from '@/lib/stats/workout-definition-server';
+import { CHART_DAYS, dayWindow, STATS_TZ } from '@/lib/stats/daily-series';
 import { prisma } from '@/lib/prisma';
 import { requireAdminAsync } from '@/lib/admin-session';
 
@@ -26,11 +28,10 @@ export async function GET(request: NextRequest) {
       orderBy: { createdAt: 'desc' }
     });
 
-    // Реальные тренировки живут в WorkoutSession (модель TrainingSession — легаси и
-    // фактически пустая). Считаем всего и завершённых по каждому пользователю двумя
-    // groupBy-запросами, без N+1 count() в цикле.
+    // Сырые статусы сессий остаются отдельно для диагностики.
+    const { since } = dayWindow(CHART_DAYS, new Date(), STATS_TZ);
     const userIds = users.map((u) => u.id);
-    const [totalByUser, completedByUser, paidByUser] = await Promise.all([
+    const [totalByUser, completedByUser, paidByUser, workouts, recentWorkouts] = await Promise.all([
       prisma.workoutSession.groupBy({
         by: ['userId'],
         where: { userId: { in: userIds } },
@@ -52,6 +53,8 @@ export async function GET(request: NextRequest) {
         _min: { premiumGrantedAt: true },
         _max: { premiumGrantedAt: true },
       }),
+      adminWorkoutCountsByUser(users),
+      adminWorkoutCountsByUser(users, since),
     ]);
     const paidByUserMap = new Map(paidByUser.map((r) => [r.userId, r]));
     const totalSessionsByUser = new Map(totalByUser.map((r) => [r.userId, r._count._all]));
@@ -67,7 +70,6 @@ export async function GET(request: NextRequest) {
           where: { userId: user.id }
         });
 
-        // Считаем активность по реальным тренировкам (WorkoutSession)
         const completedSessions = completedSessionsByUser.get(user.id) ?? 0;
         const totalSessions = totalSessionsByUser.get(user.id) ?? 0;
 
@@ -124,6 +126,8 @@ export async function GET(request: NextRequest) {
           // Статистика активности
           stats: {
             favoritesCount: user.favorites.length,
+            countedWorkouts: workouts.get(user.id) ?? 0,
+            workoutsLast30Days: recentWorkouts.get(user.id) ?? 0,
             completedSessions,
             totalSessions,
             completionRate: totalSessions > 0 
@@ -148,7 +152,7 @@ export async function GET(request: NextRequest) {
     const totalStats = {
       totalUsers: usersWithStats.length,
       subscribedUsers: usersWithStats.filter(u => u.pushNotifications.isSubscribed).length,
-      activeUsers: usersWithStats.filter(u => u.stats.totalSessions > 0).length,
+      activeUsers: usersWithStats.filter(u => u.stats.workoutsLast30Days > 0).length,
       verifiedEmails: usersWithStats.filter(u => u.emailVerified).length,
     };
 

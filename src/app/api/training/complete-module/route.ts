@@ -206,6 +206,8 @@ export async function POST(request: NextRequest) {
       const cheatSession = await prisma.workoutSession.create({
         data: {
           userId: user.id,
+          // Свободный просмотр не превращается в тренировку при снятии флага тестера.
+          synthetic: true,
           status: 'COMPLETED',
           completedAt: now,
           startedAt: now,

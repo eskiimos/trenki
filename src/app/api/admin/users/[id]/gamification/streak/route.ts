@@ -49,9 +49,9 @@ export async function POST(
     );
   }
 
-  // Идемпотентность: сносим прежнюю накрутку целиком.
+  // Идемпотентность: удаляем только накрутку без видео, сохраняя свободные просмотры.
   const removed = await prisma.workoutSession.deleteMany({
-    where: { userId: id, synthetic: true },
+    where: { userId: id, synthetic: true, totalVideos: 0 },
   });
 
   // По одной COMPLETED-сессии на день: today, today-1, …, today-(days-1),
