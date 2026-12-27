@@ -4,6 +4,7 @@
 import { prisma } from '@/lib/prisma';
 import type { Prisma } from '@/generated/prisma';
 import {
+  ADMIN_STATS_WORKOUTS,
   countedWorkoutWhere,
   STAFF_USER_WHERE,
   type WorkoutCountPolicy,
@@ -73,4 +74,19 @@ export async function countCountedWorkouts(
   opts: CountedWorkoutQuery = {},
 ): Promise<number> {
   return prisma.workoutSession.count({ where: await buildWhere(policy, opts) });
+}
+
+/** Та же выборка, что в KPI и графике дашборда, с разбивкой по пользователям. */
+export async function adminWorkoutCountsByUser(
+  users: readonly { id: string; isAdmin: boolean; isTester: boolean }[],
+  since?: Date,
+) {
+  const staffUserIds = users.filter(u => u.isAdmin || u.isTester).map(u => u.id);
+  const base = await buildWhere(ADMIN_STATS_WORKOUTS, { staffUserIds, since });
+  const rows = await prisma.workoutSession.groupBy({
+    by: ['userId'],
+    where: { AND: [base, { userId: { in: users.map(u => u.id) } }] },
+    _count: { _all: true },
+  });
+  return new Map(rows.map(row => [row.userId, row._count._all]));
 }

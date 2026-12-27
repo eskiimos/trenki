@@ -12,6 +12,7 @@
 
 /** Админская аналитика живёт в одной таймзоне — Москве (как лига). */
 export const STATS_TZ = 'Europe/Moscow';
+export const CHART_DAYS = 30;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

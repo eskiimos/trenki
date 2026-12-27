@@ -58,9 +58,9 @@ export async function POST(
   for (let i = 1; i < level; i += 1) neededXp += xpForLevel(i);
   const sessionCount = Math.ceil(neededXp / XP_PER_COMPLETED_WORKOUT);
 
-  // Идемпотентность: сносим прежнюю накрутку целиком.
+  // Идемпотентность: удаляем только накрутку без видео, сохраняя свободные просмотры.
   const removed = await prisma.workoutSession.deleteMany({
-    where: { userId: id, synthetic: true },
+    where: { userId: id, synthetic: true, totalVideos: 0 },
   });
 
   const now = new Date();
