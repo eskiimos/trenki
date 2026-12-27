@@ -197,7 +197,7 @@ function AssessedVideo({
         if (previous.message !== next.message || previous.secondsLeft !== next.secondsLeft || previous.ready !== next.ready) {
           setReadiness(next);
         }
-        if (next.ready && !needsTap.current) playPrepared();
+        if (!needsTap.current && audio.canStart(next.ready, inIntro)) playPrepared();
         return;
       }
       const video = videoRef.current;
