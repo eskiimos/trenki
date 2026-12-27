@@ -30,15 +30,27 @@ export async function PATCH(request: NextRequest, ctx: RouteContext) {
     return NextResponse.json({ error: 'Forbidden' }, { status: 403 });
   }
 
-  const updated = await prisma.trainingAssignment.update({
-    where: { id },
+  if (assignment.status === 'COMPLETED' || assignment.status === status) {
+    return NextResponse.json({ assignment });
+  }
+  // Модульное задание закрывается только вместе с полностью пройденной сессией.
+  if (status === 'COMPLETED' && (assignment.workoutSessionId || !assignment.videoId || assignment.status !== 'IN_PROGRESS')) {
+    return NextResponse.json({ error: 'Сначала пройди задание' }, { status: 409 });
+  }
+  const [updated] = await prisma.trainingAssignment.updateManyAndReturn({
+    where: { id, athleteId: auth.user.id, status: assignment.status, workoutSessionId: assignment.workoutSessionId },
     data: {
       status: status as 'IN_PROGRESS' | 'COMPLETED',
       completedAt: status === 'COMPLETED' ? new Date() : null,
     },
   });
+  if (!updated) {
+    const current = await prisma.trainingAssignment.findFirst({ where: { id, athleteId: auth.user.id } });
+    return current
+      ? NextResponse.json({ assignment: current })
+      : NextResponse.json({ error: 'Not found' }, { status: 404 });
+  }
 
-  // При завершении задания — пушим тренеру
   if (status === 'COMPLETED') {
     const athleteName = `${auth.user.firstName ?? ''} ${auth.user.lastName ?? ''}`.trim() || 'Игрок';
     sendUserPush(

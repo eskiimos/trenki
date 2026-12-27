@@ -590,6 +590,9 @@ model WorkoutSession {
   @@index([userId, createdAt])
   @@index([userId, status])
   @@index([coachId])
+  parentTaskId String?
+  parentTask ParentTask? @relation(fields: [parentTaskId], references: [id], onDelete: SetNull)
+  @@index([parentTaskId, status])
   @@map("workout_sessions")
 }
 
@@ -1279,6 +1282,7 @@ model ParentTask {
 
   @@index([childId, status])
   @@index([parentId, createdAt])
+  workouts WorkoutSession[]
   @@map("parent_tasks")
 }
 

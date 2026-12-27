@@ -7,6 +7,8 @@ import {
   videoLoadTypes,
   CharacteristicType
 } from '@/lib/characteristics';
+import { sendUserPush } from '@/lib/coach/push';
+import { assignmentDonePush } from '@/lib/coach/assignment-push';
 import { markAssignmentsCompletedForVideos } from '@/lib/coach/auto-complete';
 import { requireAuthUser } from '@/lib/coach/guards';
 import { tempoMultiplierToday, XP_PER_COMPLETED_WORKOUT, XP_PER_COMPLETED_MODULE } from '@/lib/gamification';
@@ -232,14 +234,31 @@ export async function POST(request: NextRequest) {
     // если захват удался (count === 1).
     const finishedAt = new Date();
     const targetStatus = isPartial ? WorkoutStatus.PARTIAL : WorkoutStatus.COMPLETED;
-    const captured = await prisma.workoutSession.updateMany({
-      where: {
-        id: sessionId,
-        startedAt: session.startedAt,
-        status: { notIn: [WorkoutStatus.COMPLETED, WorkoutStatus.PARTIAL] },
-      },
-      data: { status: targetStatus, completedAt: finishedAt },
+    const { captured, closed } = await prisma.$transaction(async tx => {
+      const captured = await tx.workoutSession.updateMany({
+        where: {
+          id: sessionId,
+          startedAt: session.startedAt,
+          status: { notIn: [WorkoutStatus.COMPLETED, WorkoutStatus.PARTIAL] },
+        },
+        data: { status: targetStatus, completedAt: finishedAt },
+      });
+      const closed = captured.count && allCompleted && session.assignment
+        ? await tx.trainingAssignment.updateManyAndReturn({
+            where: {
+              workoutSessionId: sessionId, athleteId: user.id,
+              status: { in: ['PENDING', 'IN_PROGRESS'] },
+            },
+            data: { status: 'COMPLETED', completedAt: finishedAt },
+            select: { coachId: true },
+          })
+        : [];
+      return { captured, closed };
     });
+    for (const { coachId } of closed) {
+      const name = `${auth.user.firstName ?? ''} ${auth.user.lastName ?? ''}`.trim() || 'Игрок';
+      void sendUserPush(coachId, assignmentDonePush({ id: user.id, name })).catch(() => {});
+    }
     if (captured.count === 0) {
       const current = await prisma.workoutSession.findUnique({
         where: { id: sessionId },
@@ -332,32 +351,10 @@ export async function POST(request: NextRequest) {
     const xpEarned =
       (workoutBonus + completedModuleCount * XP_PER_COMPLETED_MODULE) * tempoMultiplier;
 
-    // Автозакрытие тренерских заданий — ТОЛЬКО при полном завершении. Досрочный
-    // финиш (PARTIAL) не считается выполненным заданием тренера.
-    //   1. Полноценное 4-модульное задание привязано к этой WorkoutSession
-    //      через TrainingAssignment.workoutSessionId — закрываем по sessionId.
-    //   2. Старые одиночные задания (по videoId) — через
-    //      markAssignmentsCompletedForVideos.
+    // Одиночные задания по videoId закрываются отдельно.
     if (!isPartial) {
-      (async () => {
-        try {
-          await prisma.trainingAssignment.updateMany({
-            where: {
-              workoutSessionId: sessionId,
-              status: { in: ['PENDING', 'IN_PROGRESS'] },
-            },
-            data: { status: 'COMPLETED', completedAt: new Date() },
-          });
-        } catch (e) {
-          console.error('auto-complete by workoutSessionId failed:', e);
-        }
-        try {
-          const completedVideoIds = session.videos.map((v) => v.videoId);
-          await markAssignmentsCompletedForVideos(auth.user.id, completedVideoIds);
-        } catch (e) {
-          console.error('auto-complete by videoId failed:', e);
-        }
-      })();
+      void markAssignmentsCompletedForVideos(auth.user.id, session.videos.map(v => v.videoId))
+        .catch(e => console.error('auto-complete by videoId failed:', e));
     }
 
     // Задания от родителя: тренировка с целью задания (и досрочная — тоже

@@ -1,6 +1,7 @@
 'use client';
 
 import { useState, useEffect, useRef } from 'react';
+import { workoutPath } from '@/lib/training/workout-navigation';
 import { useRouter } from 'next/navigation';
 import { useTelegram } from '@/hooks/useTelegram';
 import { TrainingGoal } from '@/generated/prisma';
@@ -43,6 +44,7 @@ export default function TrainingAssessmentPage() {
   const { isActive: tourActive } = useTour();
 
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [parentTaskId, setParentTaskId] = useState<string | null>(null);
   const [step, setStep] = useState(1);
 
   // Состояние формы. По умолчанию ничего не выбрано — атлет сам
@@ -58,7 +60,8 @@ export default function TrainingAssessmentPage() {
   useEffect(() => {
     try {
       const goal = new URLSearchParams(window.location.search).get('goal');
-      if (goal && GOAL_LABELS[goal]) {
+      if (goal && trainingGoals.includes(goal as TrainingGoal)) {
+        setParentTaskId(new URLSearchParams(window.location.search).get('parentTaskId'));
         setFormData((prev) => (prev.goal ? prev : { ...prev, goal: goal as TrainingGoal }));
       }
     } catch { }
@@ -77,10 +80,16 @@ export default function TrainingAssessmentPage() {
 
   // Боевой запрос к API
   useEffect(() => {
-    if (tourActive) return;
+    if (tourActive) {
+      setTriggerStep1Anim(true);
+      return;
+    }
 
     try {
-      if (new URLSearchParams(window.location.search).has('goal')) return;
+      if (new URLSearchParams(window.location.search).has('goal')) {
+        setTriggerStep1Anim(true);
+        return;
+      }
     } catch { }
 
     let cancelled = false;
@@ -176,7 +185,7 @@ export default function TrainingAssessmentPage() {
   const acceptCycleOffer = () => {
     setTimeout(() => {
       if (!cycleOffer) return;
-      router.push(`/training/session/${cycleOffer.sessionId}`);
+      router.push(workoutPath(cycleOffer.sessionId, 'calendar'));
     }, 150);
   };
 
@@ -210,6 +219,7 @@ export default function TrainingAssessmentPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           goal: formData.goal,
+          parentTaskId,
           energyState: formData.energyState,
           // C-4: быстрая вместо циклового дня. Сервер запомнит связь и закроет
           // день цикла при ЗАВЕРШЕНИИ быстрой — не авансом при создании.
@@ -236,7 +246,7 @@ export default function TrainingAssessmentPage() {
         // День цикла больше НЕ закрываем здесь: связь ушла в generate-v3, и
         // сервер закроет день при завершении быстрой (не авансом).
         declinedCycleSessionRef.current = null;
-        router.push(`/training/workout?id=${generateData.workoutId}`);
+        router.push(workoutPath(generateData.workoutId, parentTaskId ? 'assignments' : null));
         return;
       }
 
@@ -248,7 +258,7 @@ export default function TrainingAssessmentPage() {
 
       if (generateData.missingModules && generateData.missingModules.length > 0) {
         alert(`Не хватает модулей для тренировки: ${generateData.missingModules.join(', ')}`);
-        router.push('/training/workout');
+        if (!parentTaskId) router.push('/training/workout');
         return;
       }
 
@@ -449,13 +459,13 @@ export default function TrainingAssessmentPage() {
               Шаг 2 из 2
             </div>
             <h2 className="font-overpass font-bold text-2xl text-ink tracking-tight">
-              Что будешь тренировать?
+              {parentTaskId ? 'Цель задания' : 'Что будешь тренировать?'}
             </h2>
           </div>
           <div className="flex flex-col gap-3">
             <div>
               <div className="flex flex-col gap-3 anim-stagger">
-                {trainingGoals.map((goal) => {
+                {trainingGoals.filter(goal => !parentTaskId || goal === formData.goal).map((goal) => {
                   const info = GOAL_LABELS[goal];
                   if (!info) return null;
 
