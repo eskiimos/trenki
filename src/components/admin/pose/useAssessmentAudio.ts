@@ -1,13 +1,17 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createAudioCueState, nextAudioDecision, type AudioSnapshot } from '@/lib/pose/audio-cues';
+import { StartAnnouncement, createAudioCueState, nextAudioDecision, type AudioSnapshot } from '@/lib/pose/audio-cues';
 import { AssessmentAudioPlayer } from './assessment-audio';
 
 export function useAssessmentAudio() {
   const [enabled, setEnabled] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const enabledRef = useRef(true);
+  const announcement = useRef(new StartAnnouncement());
+  const canStart = useCallback((ready: boolean, intro: boolean) => {
+    return announcement.current.advance(ready && !document.hidden, intro, enabledRef.current ? playerRef.current : null);
+  }, []);
   const playerRef = useRef<AssessmentAudioPlayer | null>(null);
   const stateRef = useRef(createAudioCueState());
   const latestRef = useRef<AudioSnapshot | null>(null);
@@ -23,6 +27,7 @@ export function useAssessmentAudio() {
   }, [unlock]);
   const toggle = useCallback(() => {
     const next = !enabledRef.current;
+    announcement.current.reset();
     enabledRef.current = next; setEnabled(next); setNotice(null);
     stateRef.current = { ...createAudioCueState(), hasPlayed: stateRef.current.hasPlayed };
     if (next) {
@@ -35,18 +40,28 @@ export function useAssessmentAudio() {
     latestRef.current = snapshot;
     const player = playerRef.current;
     if (!enabledRef.current || !player || document.hidden) { afterSpeech?.(); return; }
+    const gate = announcement.current;
+    if (gate.active && snapshot.phase === 'preparing' && !afterSpeech) return;
+    if (afterSpeech || (snapshot.phase !== 'running' && snapshot.phase !== 'preparing')) gate.reset();
     const decision = nextAudioDecision(stateRef.current, snapshot, performance.now());
+    if (gate.active && snapshot.phase === 'running' && snapshot.playing && !snapshot.buffering) {
+      gate.reset();
+      if (decision.cue?.recording === 'start' || decision.cue?.recording === 'intro') {
+        player.stop();
+        return;
+      }
+    }
     if (decision.cue) player.play(decision.cue, afterSpeech);
     else {
       if (decision.stop) player.stop();
       afterSpeech?.();
     }
   }, []);
-  const silence = useCallback(() => { playerRef.current?.stop(); stateRef.current = createAudioCueState(); }, []);
+  const silence = useCallback(() => { announcement.current.reset(); playerRef.current?.stop(); stateRef.current = createAudioCueState(); }, []);
   useEffect(() => {
     const hide = () => { if (document.hidden) silence(); };
     document.addEventListener('visibilitychange', hide);
     return () => { document.removeEventListener('visibilitychange', hide); playerRef.current?.dispose(); playerRef.current = null; };
   }, [silence]);
-  return { enabled, notice, toggle, test, unlock, observe, silence };
+  return { enabled, notice, toggle, test, unlock, observe, silence, canStart };
 }

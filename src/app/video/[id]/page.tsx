@@ -1185,20 +1185,20 @@ export default function VideoPage({ params }: VideoPageProps) {
     } else expandInPage();
   };
 
-    const showControlsTemporarily = useCallback(() => {
-    setShowControls(true);
-    
-    // Очищаем предыдущий таймер
-    if (hideControlsTimeoutRef.current) {
-      clearTimeout(hideControlsTimeoutRef.current);
-    }
-
-    // Скрываем через 3 секунды. Пока открыт шит настроек — не прячем.
+  // Programmatic play also needs a timer. Do not reveal hidden controls on buffering.
+  const scheduleControlsHide = useCallback(() => {
+    if (hideControlsTimeoutRef.current) clearTimeout(hideControlsTimeoutRef.current);
     hideControlsTimeoutRef.current = setTimeout(() => {
-      if (showSettingsRef.current) return;
+      hideControlsTimeoutRef.current = null;
+      if (showSettingsRef.current || !videoRef.current || videoRef.current.paused) return;
       setShowControls(false);
     }, 3000);
   }, []);
+
+  const showControlsTemporarily = useCallback(() => {
+    setShowControls(true);
+    scheduleControlsHide();
+  }, [scheduleControlsHide]);
 
   const handleVideoInteraction = () => {
     showControlsTemporarily();
@@ -1622,7 +1622,7 @@ export default function VideoPage({ params }: VideoPageProps) {
                 x-webkit-airplay="allow"
                 controlsList="nodownload"
                 preload="auto"
-                onPlay={() => { resumeAfterSeekRef.current = true; setIsPlaying(true); repeatPlayback.onPlay(); }}
+                onPlay={() => { resumeAfterSeekRef.current = true; setIsPlaying(true); scheduleControlsHide(); repeatPlayback.onPlay(); }}
                 onPause={(event) => {
                   const video = event.currentTarget;
                   if (!video.paused) return;

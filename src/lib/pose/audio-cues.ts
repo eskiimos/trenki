@@ -41,6 +41,37 @@ export const createAudioCueState = (): AudioCueState => ({ phase: 'ready', hasPl
 
 const recordedCounts = [undefined, 'count-1', 'count-2', 'count-3'] as const;
 
+export function startCue(intro: boolean): AudioCue {
+  return intro
+    ? { text: 'Началось вступление. Оценка начнётся с первого упражнения.', tone: 'start', recording: 'intro' }
+    : { text: 'Начинаем. Повторяйте за тренером.', tone: 'start', recording: 'start' };
+}
+
+/** Finishing speech never calls video.play. Only a fresh camera frame may start playback. */
+export class StartAnnouncement {
+  private attempt: { intro: boolean; done: boolean } | null = null;
+
+  reset() { this.attempt = null; }
+  get active() { return this.attempt !== null; }
+
+  advance(ready: boolean, intro: boolean, player: {
+    play(cue: AudioCue, done: () => void): void;
+    stop(): void;
+  } | null): boolean {
+    if (!ready || !player || this.attempt && this.attempt.intro !== intro) {
+      const wasActive = this.active;
+      this.reset();
+      if (wasActive) player?.stop();
+      if (!ready || !player) return ready;
+    }
+    if (this.attempt) return this.attempt.done;
+    const attempt = { intro, done: false };
+    this.attempt = attempt;
+    player.play(startCue(intro), () => { attempt.done = true; });
+    return false;
+  }
+}
+
 function pauseCue(reason: TrainingPauseReason | null, interrupted: boolean): AudioCue {
   if (reason === 'missing') return {
     text: 'Вернитесь в кадр. Продолжим после отсчёта.', tone: 'notice', recording: 'return-to-frame',
@@ -83,8 +114,7 @@ export function nextAudioDecision(state: AudioCueState, input: AudioSnapshot, no
       cue = { text: input.preparingFullBody ? FULL_BODY_BRIEFING : 'Отойдите в кадр. Ждите отсчёта.', tone: 'notice', recording: 'prepare' };
     } else if (input.phase === 'running' && !input.buffering) {
       cue = state.hasPlayed ? { text: 'Продолжаем!', tone: 'start', recording: 'resume' }
-        : input.playingIntro ? { text: 'Началось вступление. Оценка начнётся с первого упражнения.', tone: 'start', recording: 'intro' }
-        : { text: 'Начинаем. Повторяйте за тренером.', tone: 'start', recording: 'start' };
+        : startCue(!!input.playingIntro);
       state.hasPlayed = true;
     } else if (input.phase === 'paused') {
       cue = pauseCue(recoveryReason, input.interrupted);

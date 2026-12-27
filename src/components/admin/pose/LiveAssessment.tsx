@@ -101,7 +101,9 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
   const trackedSegmentAt = (ms: number) => videoTrackingEnabled ? segments.find((segment) => ms >= segment.startMs && ms < segment.endMs && segment.assessment?.enabled !== false) : undefined;
   const hasTrackedSegments = videoTrackingEnabled && segments.some((segment) => segment.assessment?.enabled !== false);
   // Keep the camera preview through the unmarked opening of a tracked lesson.
-  const introEndMs = hasTrackedSegments ? (segments[0]?.startMs ?? 0) : 0;
+  const introEndMs = hasTrackedSegments
+    ? segments.find(segment => segment.assessment?.enabled !== false)?.startMs ?? 0
+    : 0;
   const playingIntro = phase === 'running' && positionMs < introEndMs;
   const currentSegment = trackedSegmentAt(positionMs);
   const {
@@ -182,7 +184,9 @@ export default function LiveAssessment({ videoId }: { videoId: string }) {
         const next = advanceReadiness(readinessRef.current, check, capturedAtMs, signature);
         readinessRef.current = next;
         setReadiness(next);
-        if (next.ready && !preparation.manualOnly) void playPrepared(video, preparation);
+        if (!preparation.manualOnly && (preparation.fullBody
+          ? audio.canStart(next.ready, video.currentTime * 1000 < introEndMs)
+          : next.ready)) void playPrepared(video, preparation);
         return;
       }
       if (!prepared || !video || video.seeking) return;

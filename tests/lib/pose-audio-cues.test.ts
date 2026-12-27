@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createAudioCueState, nextAudioDecision, type AudioSnapshot, type AudioCueState } from '@/lib/pose/audio-cues';
+import { StartAnnouncement, createAudioCueState, nextAudioDecision, type AudioSnapshot, type AudioCueState } from '@/lib/pose/audio-cues';
 
 const input = (patch: Partial<AudioSnapshot> = {}): AudioSnapshot => ({ phase: 'running', playing: true, countdown: null,
   readinessMessage: 'Встаньте перед камерой.', buffering: false, interrupted: false, status: 'scored', guidance: null, ...patch });
@@ -123,5 +123,45 @@ describe('audible live assessment cues', () => {
     expect(nextAudioDecision(state, prep, NaN)).toEqual({ stop: true, cue: null });
     expect(nextAudioDecision(state, { ...prep, countdown: null }, 5000).cue?.text).toContain('Ждите отсчёта');
     expect(state.countdown).toBeNull();
+  });
+});
+
+describe('voice before automatic video playback', () => {
+  it.each([true, false])('waits for the final cue and a new ready frame (intro %s)', intro => {
+    const gate = new StartAnnouncement();
+    const cues: string[] = [];
+    let finish = () => {};
+    const player = {
+      play(cue: { text: string; recording?: string }, done: () => void) {
+        cues.push(cue.recording!);
+        finish = done;
+      },
+      stop() { finish(); },
+    };
+    expect(gate.advance(false, intro, player)).toBe(false);
+    expect(gate.advance(true, intro, player)).toBe(false);
+    expect(gate.advance(true, intro, player)).toBe(false);
+    finish();
+    expect(gate.advance(true, intro, player)).toBe(true);
+    expect(cues).toEqual([intro ? 'intro' : 'start']);
+  });
+
+  it('discards late callbacks after lost readiness, cancellation or a new workout', () => {
+    const gate = new StartAnnouncement();
+    const pending: Array<() => void> = [];
+    const player = {
+      play(_cue: unknown, done: () => void) { pending.push(done); },
+      stop() { pending.at(-1)?.(); },
+    };
+    expect(gate.advance(true, false, player)).toBe(false);
+    expect(gate.advance(false, false, player)).toBe(false);
+    expect(gate.advance(true, false, player)).toBe(false);
+    pending[0]();
+    expect(gate.advance(true, false, player)).toBe(false);
+    gate.reset();
+    pending[1]();
+    expect(gate.advance(true, false, player)).toBe(false);
+    expect(gate.advance(false, false, null)).toBe(false);
+    expect(gate.advance(true, false, null)).toBe(true);
   });
 });
